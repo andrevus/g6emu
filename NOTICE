@@ -7,6 +7,8 @@ firmware or proprietary binaries.
 Portions (discovery responder, Ubiquiti OUI list) are adapted from Keystone
 (https://github.com/seeARMS/keystone), Apache-2.0.
 Stream framing helpers (src/g6emu/avc.py) are adapted from Keystone's aiport_flv.py, Apache-2.0.
+The optional `detect` extra installs Keystone itself (Apache-2.0) and uses its AI Port detection
+pipeline as a library; none of that code is copied into this repository.
 
 src/g6emu/hevc.py is adapted from reolink-unifi-protect
 (https://github.com/thecrazymonkey/reolink-unifi-protect), MIT License,

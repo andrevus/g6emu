@@ -12,6 +12,8 @@ the recorded replies have network and personal data removed. Use it only on equi
 Why it exists, and how the pieces fit together, with diagrams of a ring and an unlock:
 [docs/architecture.md](docs/architecture.md).
 
+![The status page: the emulated G6 Entry streaming to Protect with smart detections, and the hub connected to Access](docs/status-page.png)
+
 ## What works
 
 | Feature | Notes |
@@ -103,4 +105,7 @@ then push a `v<version>` tag. The Release workflow builds the app image and push
 
 ## Licence
 
-Apache-2.0. [NOTICE](NOTICE) lists the code adapted from Keystone and reolink-unifi-protect.
+Apache-2.0. Some files are adapted from [Keystone](https://github.com/seeARMS/keystone) (Apache-2.0)
+and [reolink-unifi-protect](https://github.com/thecrazymonkey/reolink-unifi-protect) (MIT): see
+[NOTICE](NOTICE). Smart detection also uses Keystone as a library, installed by the optional `detect`
+extra.
