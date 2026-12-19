@@ -53,6 +53,7 @@ class Responder(asyncio.DatagramProtocol):
         self.mac = tlv.mac_bytes(identity.mac)
         self.started = time.monotonic()
         self.transport: asyncio.DatagramTransport | None = None
+        self.askers: set[str] = set()  # controllers ask every few seconds; each is logged once
         self.sock: socket.socket | None = None  # set by serve(); replies go out with an explicit source IP
         self.is_enabled = is_enabled  # when it returns False, stay silent so the console sees us offline
 
@@ -78,7 +79,9 @@ class Responder(asyncio.DatagramProtocol):
             return
         if self.is_enabled is not None and not self.is_enabled():
             return  # powered off from the dashboard: don't answer, so the device drops off the console
-        LOG.info("Discovery query (cmd=%d) from %s:%d -> answering as %s", command, *addr, self.profile.platform)
+        if addr[0] not in self.askers:
+            self.askers.add(addr[0])
+            LOG.info("Discovery query (cmd=%d) from %s -> answering as %s", command, addr[0], self.profile.platform)
         self.send(self.build(command), addr)
 
     def send(self, packet: bytes, addr: tuple[str, int]) -> None:

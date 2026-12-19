@@ -254,20 +254,40 @@ def _fake_spawn(monkeypatch, procs):
     return spawned
 
 
-def test_feed_opens_one_connection_for_all_readers(monkeypatch):
+def _ts(pid: int, payload: bytes = b"", *, keyframe: bool = False, start: bool = False) -> bytes:
+    """One 188-byte MPEG-TS packet; a keyframe carries the random-access flag in its adaptation field."""
+    head = bytes([0x47, (0x40 if start else 0) | pid >> 8, pid & 0xFF])
+    if keyframe:
+        body = bytes([7, 0x40]) + b"\xff" * 6 + payload
+        return head + bytes([0x30]) + body.ljust(184, b"\xff")
+    return head + bytes([0x10]) + payload.ljust(184, b"\xff")
+
+
+# PAT: program 1 -> PMT on PID 0x1000; PMT: H.264 on 0x100, AAC (ADTS) on 0x101. CRCs are not checked.
+PAT = _ts(0, bytes([0, 0x00, 0xB0, 13, 0, 1, 0xC1, 0, 0, 0, 1, 0xF0, 0x00]) + b"\0" * 4, start=True)
+PMT = _ts(0x1000, bytes([0, 0x02, 0xB0, 23, 0, 1, 0xC1, 0, 0, 0xE1, 0x00, 0xF0, 0,
+                         0x1B, 0xE1, 0x00, 0xF0, 0, 0x0F, 0xE1, 0x01, 0xF0, 0]) + b"\0" * 4, start=True)
+AUDIO_KEY = _ts(0x101, keyframe=True, start=True)  # ffmpeg flags audio as random access too
+TS_VIDEO = _ts(0x100, b"p-frame", start=True)
+VIDEO_KEY = _ts(0x100, b"keyframe", keyframe=True, start=True)
+
+
+def test_feed_opens_one_connection_and_readers_join_at_a_video_keyframe(monkeypatch):
     from g6emu.stream import Feed
 
-    spawned = _fake_spawn(monkeypatch, [lambda: _FakeFfmpeg([b"ts1", b"ts2"])])
+    chunks = [PAT + PMT + TS_VIDEO + AUDIO_KEY, VIDEO_KEY[:100], VIDEO_KEY[100:] + TS_VIDEO]
+    spawned = _fake_spawn(monkeypatch, [lambda: _FakeFfmpeg(chunks)])
 
     async def scenario():
         feed = Feed("rtsp://192.0.2.10/sub")
         a, b = feed.subscribe(), feed.subscribe()
         await feed.task
-        return [a.get_nowait() for _ in range(3)], [b.get_nowait() for _ in range(3)]
+        return [a.get_nowait() for _ in range(a.qsize())], [b.get_nowait() for _ in range(b.qsize())]
 
     got_a, got_b = asyncio.run(scenario())
     assert len(spawned) == 1 and "rtsp://192.0.2.10/sub" in spawned[0]
-    assert got_a == got_b == [b"ts1", b"ts2", None]  # both readers see the same data, then the end
+    # Nothing before the video keyframe (not even the audio "keyframe"); then PAT+PMT, the keyframe, the rest.
+    assert got_a == got_b == [PAT + PMT + VIDEO_KEY + TS_VIDEO, None]
 
 
 def test_a_busy_camera_makes_the_feed_wait(monkeypatch):
@@ -292,7 +312,7 @@ def test_a_reader_that_falls_behind_is_cut_off(monkeypatch):
     from g6emu.stream import Feed
 
     monkeypatch.setattr(stream_mod, "FEED_QUEUE_CHUNKS", 2)
-    _fake_spawn(monkeypatch, [lambda: _FakeFfmpeg([b"1", b"2", b"3"])])
+    _fake_spawn(monkeypatch, [lambda: _FakeFfmpeg([PAT + PMT + VIDEO_KEY, TS_VIDEO, TS_VIDEO])])
 
     async def scenario():
         feed = Feed("rtsp://192.0.2.10/main")

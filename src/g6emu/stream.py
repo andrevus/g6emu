@@ -273,7 +273,7 @@ class Source:
         audio = ["-c:a", "aac", "-ar", str(AUDIO_RATE), "-ac", "1", "-b:a", "32k"]
         if self.url_for(channel) in SYNTHETIC:  # separate generated audio track rides on input 1
             return ["-map", "0:v", "-map", "1:a", *self.video_args(channel), *audio]
-        return ["-map", "0:v:0", "-map", "0:a:0?", *self.video_args(channel), *audio]
+        return ["-map", "0:v:0", "-map", "0:a:0?", *self.video_args(channel), "-c:a", "copy"]  # the feed's AAC
 
     def letterbox_vf(self, channel: Channel) -> list[str]:
         """Scale an RTSP feed to fit the channel's frame, then pad to it with black bars (keeps aspect)."""
@@ -395,11 +395,76 @@ async def stop_ffmpeg(proc: asyncio.subprocess.Process, grace_s: float = 3.0) ->
             await asyncio.wait_for(proc.communicate(), grace_s)
 
 
+TS_PACKET = 188
+
+
+class TsJoiner:
+    """Splits an MPEG-TS byte stream into whole packets and finds where a new reader can join.
+
+    A reader that starts mid-GOP cannot be stream-copied: ffmpeg gives up probing before the next
+    keyframe ("dimensions not set"). So a new reader starts at a packet that ffmpeg's muxer marks as a
+    random access point (a video keyframe, carrying SPS/PPS), preceded by the latest PAT and PMT.
+    """
+
+    def __init__(self) -> None:
+        self.rest = b""
+        self.pat = b""
+        self.pmt = b""
+        self.pmt_pid = -1
+        self.video_pid = -1
+
+    def packets(self, data: bytes) -> tuple[bytes, list[bytes]]:
+        """The whole packets in what has arrived so far: as one block, and one by one."""
+        data = self.rest + data
+        if (start := data.find(b"\x47")) > 0:  # resync on the sync byte
+            data = data[start:]
+        cut = len(data) - len(data) % TS_PACKET
+        self.rest = data[cut:]
+        packets = [data[i:i + TS_PACKET] for i in range(0, cut, TS_PACKET)]
+        for pkt in packets:
+            pid = (pkt[1] & 0x1F) << 8 | pkt[2]
+            if pid == 0:
+                self.pat = pkt
+                payload = self._payload(pkt)
+                if len(payload) > 12:  # pointer field, then the section; first program's PMT PID at +10
+                    section = payload[1 + payload[0]:]
+                    self.pmt_pid = (section[10] & 0x1F) << 8 | section[11]
+            elif pid == self.pmt_pid:
+                self.pmt = pkt
+                self.video_pid = self._video_pid(self._payload(pkt))
+        return data[:cut], packets
+
+    @staticmethod
+    def _payload(pkt: bytes) -> bytes:
+        control = pkt[3] >> 4 & 3
+        start = 4 + (1 + pkt[4] if control & 2 else 0)
+        return pkt[start:] if control & 1 else b""
+
+    @staticmethod
+    def _video_pid(payload: bytes) -> int:
+        """The PID of the first H.264/H.265 stream in a PMT section (ffmpeg marks audio as random access too)."""
+        if not payload:
+            return -1
+        section = payload[1 + payload[0]:]
+        end = min(len(section), 3 + ((section[1] & 0x0F) << 8 | section[2])) - 4  # minus the CRC
+        i = 12 + ((section[10] & 0x0F) << 8 | section[11])
+        while i + 5 <= end:
+            if section[i] in (0x1B, 0x24):
+                return (section[i + 1] & 0x1F) << 8 | section[i + 2]
+            i += 5 + ((section[i + 3] & 0x0F) << 8 | section[i + 4])
+        return -1
+
+    def keyframe(self, pkt: bytes) -> bool:
+        """A video packet that ffmpeg's muxer marked as a random access point."""
+        pid = (pkt[1] & 0x1F) << 8 | pkt[2]
+        return pid == self.video_pid and bool(pkt[3] & 0x20 and pkt[4] > 0 and pkt[5] & 0x40)
+
+
 class Feed:
     """One RTSP connection to the camera, shared by every reader of that URL.
 
-    ffmpeg copies the video (with SPS/PPS repeated on keyframes, so a reader can join at any time) and
-    turns the audio into AAC, as MPEG-TS on stdout; each chunk goes to every subscribed reader's queue.
+    ffmpeg copies the video (with SPS/PPS repeated on keyframes) and turns the audio into AAC, as
+    MPEG-TS on stdout. A new reader waits for the next keyframe (TsJoiner), then gets every packet.
     The connection opens with the first reader and closes FEED_LINGER_S after the last one leaves. When it
     ends, every reader gets None and restarts, which opens it again (after a cooldown if the camera said 503).
     """
@@ -407,6 +472,7 @@ class Feed:
     def __init__(self, url: str) -> None:
         self.url = url
         self.readers: set[asyncio.Queue[bytes | None]] = set()
+        self.joining: set[asyncio.Queue[bytes | None]] = set()  # waiting for the next keyframe
         self.task: asyncio.Task[None] | None = None
         self.busy_until = 0.0
 
@@ -419,12 +485,27 @@ class Feed:
     def subscribe(self) -> asyncio.Queue[bytes | None]:
         queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=FEED_QUEUE_CHUNKS)
         self.readers.add(queue)
+        self.joining.add(queue)
         if self.task is None or self.task.done():
             self.task = asyncio.create_task(self._run(), name="feed")
         return queue
 
     def unsubscribe(self, queue: asyncio.Queue[bytes | None]) -> None:
         self.readers.discard(queue)
+        self.joining.discard(queue)
+
+    def _split(self, joiner: TsJoiner, chunk: bytes) -> tuple[bytes, dict[asyncio.Queue[bytes | None], bytes]]:
+        """This chunk's whole packets, and for each reader joining in it, its part from the keyframe on."""
+        data, packets = joiner.packets(chunk)
+        starts: dict[asyncio.Queue[bytes | None], bytes] = {}
+        if self.joining:
+            for i, pkt in enumerate(packets):
+                if joiner.keyframe(pkt) and joiner.pat:
+                    tail = joiner.pat + joiner.pmt + b"".join(packets[i:])
+                    starts = dict.fromkeys(self.joining, tail)
+                    self.joining.clear()
+                    break
+        return data, starts
 
     @staticmethod
     def _end(queue: asyncio.Queue[bytes | None]) -> None:
@@ -445,10 +526,15 @@ class Feed:
         idle_since: float | None = None
         try:
             assert proc.stdout is not None
+            joiner = TsJoiner()
             while chunk := await proc.stdout.read(65536):
+                data, starts = self._split(joiner, chunk)
                 for queue in list(self.readers):
+                    part = starts.get(queue, b"" if queue in self.joining else data)
+                    if not part:
+                        continue
                     try:
-                        queue.put_nowait(chunk)
+                        queue.put_nowait(part)
                     except asyncio.QueueFull:
                         LOG.warning("Feed reader fell behind; cutting it off")
                         self.readers.discard(queue)
@@ -469,6 +555,7 @@ class Feed:
             for queue in self.readers:
                 self._end(queue)
             self.readers.clear()
+            self.joining.clear()
             await stop_ffmpeg(proc)
             LOG.info("Feed closed: %s", redact(self.url))
 
