@@ -73,7 +73,7 @@ def test_package_camera_channel():
     assert source.url_for(channel) == "rtsp://192.0.2.10/pkg"
     assert source.url_for(Channel.from_config("video3", {"streamOrdinal": 2})) == "rtsp://192.0.2.10/sub"
     assert Source("rtsp://192.0.2.10/main").url_for(channel) == "rtsp://192.0.2.10/main"
-    assert "rtsp://192.0.2.10/pkg" in source.snapshot_cmd(640, 480, package=True)
+    assert source.snapshot_feed(package=True).url == "rtsp://192.0.2.10/pkg"
 
 
 def test_black_package_source_is_generated_not_transcoded():
@@ -90,7 +90,7 @@ def test_black_package_source_is_generated_not_transcoded():
     assert "color=c=black:size=640x480:rate=1" in snap and "rtsp" not in " ".join(snap)
     # The main camera still streams from Dahua and is encoded to whatever Protect asked for.
     main_ch = Channel.from_config("video1", {"streamOrdinal": 0, "width": 1920, "height": 1080, "fps": 30})
-    assert "rtsp://192.0.2.10/main" in source.ffmpeg_cmd(main_ch)
+    assert source.feed_for(main_ch).url == "rtsp://192.0.2.10/main" and "pipe:0" in source.ffmpeg_cmd(main_ch)
 
 
 def test_letterbox_pads_rtsp_into_portrait_frame():
@@ -217,32 +217,101 @@ def test_ffmpeg_errors_never_log_the_camera_password():
     assert "s3cret" not in redact(err) and "rtsp://***@192.0.2.20:554/cam" in redact(err)
 
 
-def test_a_busy_camera_makes_every_channel_wait(monkeypatch):
-    """A 503 from the camera sets a cooldown on the shared source, so channels stop hammering it."""
-    from g6emu import stream as stream_mod
-    from g6emu.stream import Channel, StreamPusher
+class _Pipe:
+    """A pipe that hands out the given chunks one read at a time, then EOF."""
 
-    source = Source("rtsp://192.0.2.10/main")
-    pusher = StreamPusher(source, Channel.from_config("video1", {"width": 1920, "height": 1080, "type": "h264"}),
-                          "abc", ("192.0.2.1", 7550))
-    sleeps = []
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
 
-    async def refused():
-        raise OSError("ffmpeg exited (8): method OPTIONS failed: 503 Service Unavailable")
+    async def read(self, _n=-1):
+        return self.chunks.pop(0) if self.chunks else b""
 
-    async def fake_sleep(seconds):
-        sleeps.append(seconds)
-        if len(sleeps) >= 3:
-            raise asyncio.CancelledError
 
-    monkeypatch.setattr(pusher, "_run_once", refused)
-    monkeypatch.setattr(stream_mod.asyncio, "sleep", fake_sleep)
-    try:
-        asyncio.run(pusher._run_forever())
-    except asyncio.CancelledError:
+class _FakeFfmpeg:
+    """A feed ffmpeg: writes the given chunks to stdout, then exits with the given stderr."""
+
+    def __init__(self, chunks, err=b""):
+        self.stdout, self.stderr = _Pipe(chunks), _Pipe([err])
+        self.returncode = 0
+
+    def terminate(self):
         pass
-    assert source.busy_until > time.monotonic() + stream_mod.SOURCE_BUSY_COOLDOWN_S - 5
-    assert sleeps[1] > stream_mod.SOURCE_BUSY_COOLDOWN_S - 5  # the next attempt waits out the cooldown
+
+    kill = terminate
+
+    async def communicate(self):
+        return b"", b""
+
+
+def _fake_spawn(monkeypatch, procs):
+    spawned = []
+
+    async def spawn(*cmd, **_kw):
+        spawned.append(cmd)
+        return procs.pop(0)()  # built here, inside the running loop
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    return spawned
+
+
+def test_feed_opens_one_connection_for_all_readers(monkeypatch):
+    from g6emu.stream import Feed
+
+    spawned = _fake_spawn(monkeypatch, [lambda: _FakeFfmpeg([b"ts1", b"ts2"])])
+
+    async def scenario():
+        feed = Feed("rtsp://192.0.2.10/sub")
+        a, b = feed.subscribe(), feed.subscribe()
+        await feed.task
+        return [a.get_nowait() for _ in range(3)], [b.get_nowait() for _ in range(3)]
+
+    got_a, got_b = asyncio.run(scenario())
+    assert len(spawned) == 1 and "rtsp://192.0.2.10/sub" in spawned[0]
+    assert got_a == got_b == [b"ts1", b"ts2", None]  # both readers see the same data, then the end
+
+
+def test_a_busy_camera_makes_the_feed_wait(monkeypatch):
+    """A 503 from the camera delays the next connection, so readers stop hammering it."""
+    from g6emu import stream as stream_mod
+    from g6emu.stream import Feed
+
+    _fake_spawn(monkeypatch, [lambda: _FakeFfmpeg([], err=b"method OPTIONS failed: 503 Service Unavailable")])
+
+    async def scenario():
+        feed = Feed("rtsp://192.0.2.10/main")
+        queue = feed.subscribe()
+        await feed.task
+        return feed, queue.get_nowait()
+
+    feed, end = asyncio.run(scenario())
+    assert end is None and feed.busy_until > time.monotonic() + stream_mod.SOURCE_BUSY_COOLDOWN_S - 5
+
+
+def test_a_reader_that_falls_behind_is_cut_off(monkeypatch):
+    from g6emu import stream as stream_mod
+    from g6emu.stream import Feed
+
+    monkeypatch.setattr(stream_mod, "FEED_QUEUE_CHUNKS", 2)
+    _fake_spawn(monkeypatch, [lambda: _FakeFfmpeg([b"1", b"2", b"3"])])
+
+    async def scenario():
+        feed = Feed("rtsp://192.0.2.10/main")
+        queue = feed.subscribe()
+        await feed.task
+        return [queue.get_nowait() for _ in range(queue.qsize())]
+
+    assert asyncio.run(scenario()) == [None]  # dropped when its queue overflowed, told to restart
+
+
+def test_low_channel_is_scaled_to_the_reported_size():
+    """Protect expects video3 at the size we report (640x360, ~0.3 Mb/s), not the camera's 720p sub stream."""
+    source = Source("rtsp://192.0.2.10/main", sub="rtsp://192.0.2.10/sub")
+    low = Channel.from_config("video3", {"streamOrdinal": 2, "width": 640, "height": 360, "fps": 30})
+    medium = Channel.from_config("video2", {"streamOrdinal": 1, "width": 1280, "height": 720, "fps": 30})
+    args = source.video_args(low)
+    assert "scale=640:360" in args and "300k" in args and "copy" not in args
+    assert "copy" in source.video_args(medium)
+    assert source.feed_for(low) is source.feed_for(medium)  # both read the one sub-stream connection
 
 
 def test_stop_ffmpeg_returns_even_when_the_process_floods_stdout_and_ignores_sigterm():

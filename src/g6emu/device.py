@@ -169,7 +169,7 @@ class Device:
         def keep_latest(jpeg: bytes) -> None:
             self.streams.latest = (jpeg, time.monotonic())
 
-        reader = detect.FrameReader(url, self.detect["fps"])
+        reader = detect.FrameReader(self.streams.source.feeds.get(url), self.detect["fps"])
         return asyncio.create_task(detect.run(reader, self.smart, on_frame=keep_latest))
 
     def features(self) -> dict[str, Any]:

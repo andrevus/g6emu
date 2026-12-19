@@ -13,6 +13,10 @@ clock_sync.py / hevc_flv.py (MIT):
   Protect files each stream as <MAC>_<channelId>;
 - H.264 uses legacy FLV AVC tags, one SPS/PPS per sequence header and no SEI/AUD units;
 - an onClockSync script tag every few seconds ties stream time to wall-clock time.
+
+Each RTSP URL is opened once (a Feed) and shared: every channel, the detector and snapshots read
+that one connection through their own ffmpeg, so a camera with a small connection limit is never
+asked for the same stream twice.
 """
 
 from __future__ import annotations
@@ -25,8 +29,8 @@ import shutil
 import struct
 import sys
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -246,17 +250,22 @@ class Source:
     # opening an extra RTSP connection per thumbnail, which the camera's connection limit can refuse
     letterbox: bool = False  # fit an RTSP feed into the channel's aspect with black bars (e.g. a 16:9
     # camera into the G6 Entry's 3:4 portrait frame); forces a re-encode on the affected channels
-    busy_until: float = 0.0  # monotonic time until which nothing connects, after the camera refused (503)
+    feeds: Feeds = field(default_factory=lambda: Feeds(), compare=False, repr=False)  # one connection per URL
 
     def url_for(self, channel: Channel) -> str:
         if channel.package:
             return self.package or self.main
         return self.sub if channel.ordinal > 0 and self.sub else self.main
 
+    def feed_for(self, channel: Channel) -> Feed | None:
+        """The shared RTSP connection a channel reads, or None for a generated source."""
+        url = self.url_for(channel)
+        return None if url in SYNTHETIC else self.feeds.get(url)
+
     def input_args(self, channel: Channel) -> list[str]:
         url = self.url_for(channel)
         if url not in SYNTHETIC:
-            return ["-rtsp_transport", "tcp", "-i", url]
+            return FEED_INPUT
         video, audio = _synthetic_lavfi(url, channel.width, channel.height, channel.fps, channel.package)
         return ["-re", "-f", "lavfi", "-i", video, "-f", "lavfi", "-i", audio]
 
@@ -278,10 +287,14 @@ class Source:
         gop = ["-g", str(2 * channel.fps)]
         vf = self.letterbox_vf(channel)  # padding can only be applied while re-encoding, never on a copy
         synthetic = self.url_for(channel) in SYNTHETIC
+        low = channel.ordinal == LOW_ORDINAL and not channel.package and not synthetic
+        if low and not vf:
+            vf = ["-vf", f"scale={channel.width}:{channel.height}"]
+        rate = LOW_BITRATE if low else []
         if channel.codec == "h265":  # a real G6 Entry encodes what Protect asks for; so must we
-            return [*vf, *HEVC_ENCODERS[self.hevc_encoder], *gop]
-        if self.transcode or synthetic or vf:  # a raw, generated or padded source can't be copied
-            return [*vf, *(X264_SYNTHETIC if synthetic else X264), *gop, "-tag:v", str(AVC_CODEC_ID)]
+            return [*vf, *HEVC_ENCODERS[self.hevc_encoder], *rate, *gop]
+        if self.transcode or synthetic or vf:  # a raw, generated, scaled or padded source can't be copied
+            return [*vf, *(X264_SYNTHETIC if synthetic else X264), *rate, *gop, "-tag:v", str(AVC_CODEC_ID)]
         return ["-c:v", "copy", "-tag:v", str(AVC_CODEC_ID)]
 
     def ffmpeg_cmd(self, channel: Channel) -> list[str]:
@@ -294,8 +307,12 @@ class Source:
             video, _ = _synthetic_lavfi(url, width, height, 1, package)
             src = ["-f", "lavfi", "-i", video]
         else:
-            src = ["-rtsp_transport", "tcp", "-i", url]
+            src = FEED_INPUT
         return [_ffmpeg(), "-nostdin", "-loglevel", "error", *src, "-frames:v", "1", "-f", "mjpeg", "-q:v", "4", "-"]
+
+    def snapshot_feed(self, *, package: bool = False) -> Feed | None:
+        url = (self.package or self.main) if package else self.main
+        return None if url in SYNTHETIC else self.feeds.get(url)
 
 
 async def _http_snapshot(url: str) -> bytes | None:
@@ -337,9 +354,16 @@ def parse_destination(dest: str) -> tuple[str, int] | None:
     return parts.hostname, parts.port
 
 
-# A camera at its RTSP connection limit answers 503 to everything until sessions free up. Retrying at
-# once (each channel on its own) keeps it full, so every channel then waits this long before trying again.
+# A camera at its RTSP connection limit answers 503 to everything until sessions free up; retrying at once
+# keeps it full, so a feed refused that way waits this long before connecting again.
 SOURCE_BUSY_COOLDOWN_S = 20.0
+FEED_LINGER_S = 10.0  # keep a feed's connection this long after its last reader leaves, for quick restarts
+FEED_QUEUE_CHUNKS = 256  # ~16 MB per reader; one that falls this far behind is cut off and restarts
+# Each consumer ffmpeg reads its feed as MPEG-TS on stdin; it can join mid-stream and starts at a keyframe.
+FEED_INPUT = ["-f", "mpegts", "-probesize", "500000", "-analyzeduration", "500000", "-i", "pipe:0"]
+# video3, Protect's low-quality channel: scaled to the size we report, at about a real G6 Entry's bitrate.
+LOW_ORDINAL = 2
+LOW_BITRATE = ["-b:v", "300k", "-maxrate", "600k", "-bufsize", "1200k"]
 _CREDENTIALS = re.compile(r"(\w+://)[^/@\s]+@")
 
 
@@ -371,6 +395,123 @@ async def stop_ffmpeg(proc: asyncio.subprocess.Process, grace_s: float = 3.0) ->
             await asyncio.wait_for(proc.communicate(), grace_s)
 
 
+class Feed:
+    """One RTSP connection to the camera, shared by every reader of that URL.
+
+    ffmpeg copies the video (with SPS/PPS repeated on keyframes, so a reader can join at any time) and
+    turns the audio into AAC, as MPEG-TS on stdout; each chunk goes to every subscribed reader's queue.
+    The connection opens with the first reader and closes FEED_LINGER_S after the last one leaves. When it
+    ends, every reader gets None and restarts, which opens it again (after a cooldown if the camera said 503).
+    """
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.readers: set[asyncio.Queue[bytes | None]] = set()
+        self.task: asyncio.Task[None] | None = None
+        self.busy_until = 0.0
+
+    def cmd(self) -> list[str]:
+        return [_ffmpeg(), "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp", "-timeout", "10000000",
+                "-i", self.url, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy",
+                "-bsf:v", "dump_extra=freq=keyframe", "-c:a", "aac", "-ar", str(AUDIO_RATE), "-ac", "1",
+                "-b:a", "32k", "-f", "mpegts", "-"]
+
+    def subscribe(self) -> asyncio.Queue[bytes | None]:
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=FEED_QUEUE_CHUNKS)
+        self.readers.add(queue)
+        if self.task is None or self.task.done():
+            self.task = asyncio.create_task(self._run(), name="feed")
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue[bytes | None]) -> None:
+        self.readers.discard(queue)
+
+    @staticmethod
+    def _end(queue: asyncio.Queue[bytes | None]) -> None:
+        """Tell a reader the feed is over: after what it has queued, or at once if its queue is full."""
+        try:
+            queue.put_nowait(None)
+        except asyncio.QueueFull:
+            while not queue.empty():
+                queue.get_nowait()
+            queue.put_nowait(None)
+
+    async def _run(self) -> None:
+        if (wait := self.busy_until - time.monotonic()) > 0:
+            await asyncio.sleep(wait)
+        proc = await asyncio.create_subprocess_exec(*self.cmd(), stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE)
+        LOG.info("Feed opened: %s", redact(self.url))
+        idle_since: float | None = None
+        try:
+            assert proc.stdout is not None
+            while chunk := await proc.stdout.read(65536):
+                for queue in list(self.readers):
+                    try:
+                        queue.put_nowait(chunk)
+                    except asyncio.QueueFull:
+                        LOG.warning("Feed reader fell behind; cutting it off")
+                        self.readers.discard(queue)
+                        self._end(queue)
+                if self.readers:
+                    idle_since = None
+                elif idle_since is None:
+                    idle_since = time.monotonic()
+                elif time.monotonic() - idle_since > FEED_LINGER_S:
+                    break
+            else:
+                err = (await proc.stderr.read()).decode(errors="replace").strip() if proc.stderr else ""
+                LOG.warning("Feed %s ended: %s", redact(self.url), redact(err[-300:]) or "stream ended")
+                if source_busy(err):
+                    self.busy_until = time.monotonic() + SOURCE_BUSY_COOLDOWN_S
+                    LOG.warning("The camera refused the connection (busy); waiting %.0f s", SOURCE_BUSY_COOLDOWN_S)
+        finally:
+            for queue in self.readers:
+                self._end(queue)
+            self.readers.clear()
+            await stop_ffmpeg(proc)
+            LOG.info("Feed closed: %s", redact(self.url))
+
+
+class Feeds:
+    """The shared feeds, one per RTSP URL."""
+
+    def __init__(self) -> None:
+        self.by_url: dict[str, Feed] = {}
+
+    def get(self, url: str) -> Feed:
+        return self.by_url.setdefault(url, Feed(url))
+
+
+async def _pump(queue: asyncio.Queue[bytes | None], stdin: asyncio.StreamWriter) -> None:
+    """Copy a feed into one reader's ffmpeg; closing its stdin when the feed ends makes it exit."""
+    try:
+        while (chunk := await queue.get()) is not None:
+            stdin.write(chunk)
+            await stdin.drain()
+    except (ConnectionError, BrokenPipeError):
+        pass
+    finally:
+        stdin.close()
+
+
+@contextlib.asynccontextmanager
+async def ffmpeg_reading(cmd: list[str], feed: Feed | None) -> AsyncIterator[asyncio.subprocess.Process]:
+    """Run ffmpeg with stdout/stderr piped and, given a feed, the feed on its stdin; always stop it after."""
+    proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE if feed else None,
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    queue = feed.subscribe() if feed else None
+    pump = asyncio.create_task(_pump(queue, proc.stdin)) if feed and queue and proc.stdin else None
+    try:
+        yield proc
+    finally:
+        if feed and queue:
+            feed.unsubscribe(queue)
+        if pump:
+            pump.cancel()
+        await stop_ffmpeg(proc)
+
+
 class StreamPusher:
     """One channel: ffmpeg -> FlvRewriter -> TCP, restarted until stopped."""
 
@@ -395,17 +536,11 @@ class StreamPusher:
     async def _run_forever(self) -> None:
         backoff = 2.0
         while True:
-            if (wait := self.source.busy_until - time.monotonic()) > 0:
-                await asyncio.sleep(wait)
             started = time.monotonic()
             try:
                 await self._run_once()
             except (OSError, ValueError, asyncio.IncompleteReadError) as exc:
                 LOG.warning("%s stream failed: %s", self.channel.name, redact(str(exc)))
-                if source_busy(str(exc)):
-                    self.source.busy_until = time.monotonic() + SOURCE_BUSY_COOLDOWN_S
-                    LOG.warning("%s: the camera refused the connection (busy); all channels wait %.0f s",
-                                self.channel.name, SOURCE_BUSY_COOLDOWN_S)
             if time.monotonic() - started > 60:
                 backoff = 2.0
             LOG.info("%s stream restarting in %.0f s", self.channel.name, backoff)
@@ -420,25 +555,22 @@ class StreamPusher:
 
     async def _run_once(self) -> None:
         reader, writer = await asyncio.wait_for(asyncio.open_connection(*self.dest), 5)
-        cmd = self.source.ffmpeg_cmd(self.channel)
-        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.PIPE)
-        LOG.info("%s -> %s:%d as %s", self.channel.name, *self.dest, self.stream_name)
-        rewriter = self.rewriter = FlvRewriter(self.stream_name, self.channel)
         back_channel = asyncio.create_task(self._read_back_channel(reader))
         try:
-            assert proc.stdout is not None
-            while chunk := await proc.stdout.read(65536):
-                if out := rewriter.feed(chunk):
-                    writer.write(out)
-                    await writer.drain()
-                if back_channel.done():
-                    raise ConnectionError("Protect closed the stream socket")
-            err = (await proc.stderr.read()).decode(errors="replace").strip() if proc.stderr else ""
-            raise OSError(f"ffmpeg exited ({proc.returncode}): {err[-300:]}")
+            async with ffmpeg_reading(self.source.ffmpeg_cmd(self.channel), self.source.feed_for(self.channel)) as proc:
+                LOG.info("%s -> %s:%d as %s", self.channel.name, *self.dest, self.stream_name)
+                rewriter = self.rewriter = FlvRewriter(self.stream_name, self.channel)
+                assert proc.stdout is not None
+                while chunk := await proc.stdout.read(65536):
+                    if out := rewriter.feed(chunk):
+                        writer.write(out)
+                        await writer.drain()
+                    if back_channel.done():
+                        raise ConnectionError("Protect closed the stream socket")
+                err = (await proc.stderr.read()).decode(errors="replace").strip() if proc.stderr else ""
+                raise OSError(f"ffmpeg exited ({proc.returncode}): {err[-300:]}")
         finally:
             back_channel.cancel()
-            await stop_ffmpeg(proc)
             writer.close()
             with contextlib.suppress(OSError):
                 await writer.wait_closed()
@@ -531,17 +663,17 @@ class StreamManager:
             if jpeg:
                 return jpeg
             LOG.warning("HTTP snapshot failed; falling back to an RTSP frame grab")
-        proc = await asyncio.create_subprocess_exec(*self.source.snapshot_cmd(width, height, package=package),
-                                                    stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.PIPE)
-        try:
-            jpeg, err = await asyncio.wait_for(proc.communicate(), 15)
-        except TimeoutError:
-            await stop_ffmpeg(proc)
-            return None
-        if not jpeg:
-            LOG.warning("Snapshot failed: %s", redact(err.decode(errors="replace")[-300:]))
-        return jpeg or None
+        cmd = self.source.snapshot_cmd(width, height, package=package)
+        async with ffmpeg_reading(cmd, self.source.snapshot_feed(package=package)) as proc:
+            assert proc.stdout is not None and proc.stderr is not None
+            try:
+                jpeg = await asyncio.wait_for(proc.stdout.read(), 15)
+            except TimeoutError:
+                return None
+            if not jpeg:
+                err = await proc.stderr.read()
+                LOG.warning("Snapshot failed: %s", redact(err.decode(errors="replace")[-300:]))
+            return jpeg or None
 
     async def stop_all(self) -> None:
         for pusher in self.pushers.values():

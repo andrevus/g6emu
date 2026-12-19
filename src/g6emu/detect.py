@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from .stream import _ffmpeg, redact, stop_ffmpeg
+from .stream import FEED_INPUT, Feed, _ffmpeg, ffmpeg_reading, redact
 
 LOG = logging.getLogger(__name__)
 
@@ -143,13 +143,13 @@ class SmartDetect:
 
 
 class FrameReader:
-    """Decodes a few JPEG frames a second from an RTSP URL with ffmpeg, restarting on failure."""
+    """Decodes a few JPEG frames a second from the camera's shared feed with ffmpeg, restarting on failure."""
 
-    def __init__(self, url: str, fps: float) -> None:
-        self.url, self.fps = url, fps
+    def __init__(self, feed: Feed, fps: float) -> None:
+        self.feed, self.fps = feed, fps
 
     def cmd(self) -> list[str]:
-        return [_ffmpeg(), "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", self.url, "-an",
+        return [_ffmpeg(), "-nostdin", "-loglevel", "error", *FEED_INPUT, "-an",
                 "-vf", f"fps={self.fps},scale={FRAME_W}:{FRAME_H}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
 
     async def frames(self) -> AsyncIterator[bytes]:
@@ -158,21 +158,18 @@ class FrameReader:
         size = FRAME_W * FRAME_H * 3
         backoff = 2.0
         while True:
-            proc = await asyncio.create_subprocess_exec(*self.cmd(), stdout=asyncio.subprocess.PIPE,
-                                                        stderr=asyncio.subprocess.PIPE)
             started = time.monotonic()
-            try:
+            async with ffmpeg_reading(self.cmd(), self.feed) as proc:
                 assert proc.stdout is not None
-                while True:
-                    raw = await proc.stdout.readexactly(size)
-                    buf = io.BytesIO()
-                    Image.frombytes("RGB", (FRAME_W, FRAME_H), raw).save(buf, "JPEG", quality=85)
-                    yield buf.getvalue()
-            except asyncio.IncompleteReadError:
-                err = (await proc.stderr.read()).decode(errors="replace").strip() if proc.stderr else ""
-                LOG.warning("Detection frame reader stopped: %s", redact(err[-200:]) or "stream ended")
-            finally:
-                await stop_ffmpeg(proc)
+                try:
+                    while True:
+                        raw = await proc.stdout.readexactly(size)
+                        buf = io.BytesIO()
+                        Image.frombytes("RGB", (FRAME_W, FRAME_H), raw).save(buf, "JPEG", quality=85)
+                        yield buf.getvalue()
+                except asyncio.IncompleteReadError:
+                    err = (await proc.stderr.read()).decode(errors="replace").strip() if proc.stderr else ""
+                    LOG.warning("Detection frame reader stopped: %s", redact(err[-200:]) or "stream ended")
             backoff = 2.0 if time.monotonic() - started > 60 else min(backoff * 2, 30.0)
             await asyncio.sleep(backoff)
 

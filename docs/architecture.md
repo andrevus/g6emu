@@ -127,8 +127,12 @@ in the app.
 - **One host on the LAN next to the console**, usually the Home Assistant machine. The camera needs TCP
   443, the hub 8080 and both UDP 10001. If another service already holds those ports, the host needs
   a second address.
+- **At most one connection per camera stream.** Each RTSP URL is opened once and shared by every
+  channel, the detector and snapshots, so a camera with a small connection limit (as intercoms usually
+  have) sees two connections: main and sub stream.
 - **CPU for video and detection.** Streams are copied when the source codec fits and re-encoded
-  otherwise. With detection on, YOLOX runs only while something moves.
+  otherwise. The low-quality channel is scaled down to the size Protect is told about (640×360, about
+  0.3 Mb/s). With detection on, YOLOX runs only while something moves.
 - **No changes on the console.** Protect and Access see two ordinary devices and adopt them through the
   normal flow.
 
