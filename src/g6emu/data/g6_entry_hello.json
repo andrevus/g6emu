@@ -1,0 +1,235 @@
+{
+ "adoptionCode": "",
+ "connectionSecurePort": 7442,
+ "features": {
+  "accelerometer": false,
+  "accessMethods": [
+   "nfc",
+   "touchPass",
+   "btButton",
+   "btTap",
+   "face"
+  ],
+  "adjustableIR": false,
+  "adjustableSpeakerVolume": true,
+  "aec": [
+   "wideband"
+  ],
+  "aecTalkbackSwitch": true,
+  "audioCodecs": [
+   "aac",
+   "opus"
+  ],
+  "audioStyle": [
+   "nature",
+   "noiseReduced"
+  ],
+  "autoICROnly": true,
+  "battery": false,
+  "bitrateReduction": [
+   "idleFps"
+  ],
+  "bluetooth": false,
+  "callManager": true,
+  "canLoadEncryptedFW": true,
+  "cgroupMonitor": true,
+  "chimeControl": false,
+  "clarityZones": {
+   "maxZones": 16,
+   "rectangleOnly": false
+  },
+  "doorAccessConfig": true,
+  "doorDirection": true,
+  "doorbell": true,
+  "downScaleResolutions": [
+   [
+    2560,
+    1920
+   ],
+   [
+    1408,
+    1056
+   ]
+  ],
+  "endlesspan": false,
+  "excludeZone": {
+   "maxZones": 16,
+   "rectangleOnly": true
+  },
+  "externalIR": false,
+  "externalIRAutodetect": false,
+  "fingerprint": false,
+  "fisheye": false,
+  "flash": true,
+  "fullHdSnapshot": true,
+  "gateStop": true,
+  "greetings": true,
+  "hallwayMode": false,
+  "hallwayModeHdrOnRequired": false,
+  "hdr": true,
+  "horizontalFlip": true,
+  "hotplug": {
+   "emmc.0": {
+    "attached": true
+   },
+   "extender": {
+    "attached": false
+   }
+  },
+  "interfaceDesigner": true,
+  "interfaceDirectory": false,
+  "lcdScreen": false,
+  "ldc": false,
+  "ledIR": true,
+  "ledStatus": true,
+  "lidar": false,
+  "lightningZoom": false,
+  "lineIn": false,
+  "localBufferRecording": true,
+  "locate": true,
+  "luxCheck": true,
+  "magicZoom": false,
+  "maxScaleDownLevel": 1,
+  "mic": true,
+  "motionDetect": [
+   "enhanced"
+  ],
+  "nfc": false,
+  "opticalZoom": false,
+  "optimizeIR": false,
+  "opusSampleRates": [
+   16000
+  ],
+  "orientation": true,
+  "overlay": {
+   "placeholders": [
+    "Resolution",
+    "Codec",
+    "Bitrate",
+    "BitrateFull",
+    "Datetime",
+    "CameraName",
+    "Width",
+    "Height",
+    "ULogo",
+    "CustomLogo"
+   ]
+  },
+  "packageCamera": true,
+  "packageCameraResolutions": [
+   "standard",
+   "high"
+  ],
+  "pirMotionDetect": false,
+  "presetTour": false,
+  "privacyMask": true,
+  "privacyMasks": {
+   "maxZones": 16,
+   "rectangleOnly": false
+  },
+  "ptz": false,
+  "recordingSettings": {
+   "preEventBuffers": [
+    {
+     "mb": 18,
+     "sec": 25
+    },
+    {
+     "mb": 3,
+     "sec": 25
+    }
+   ]
+  },
+  "resetIC": false,
+  "rtc": false,
+  "safetyZones": true,
+  "sdmmc": true,
+  "smartDetect": [
+   "person",
+   "vehicle",
+   "animal",
+   "package",
+   "face",
+   "faceMask",
+   "licensePlate",
+   "vehicleType",
+   "vehicleColor",
+   "lineCrossing",
+   "lineCrossingCounting",
+   "liveviewTracking",
+   "triggerLightMotion",
+   "triggerLightDetect",
+   "manualPersonOfInterest",
+   "packageSecondcam",
+   "faceEnhancedByAiKey",
+   "tamper",
+   "faceUnlock",
+   "edgeAIReverification",
+   "alrmSmoke",
+   "alrmCmonx",
+   "alrmSiren",
+   "alrmBabyCry",
+   "alrmSpeak",
+   "alrmBurglar",
+   "alrmCarHorn",
+   "alrmBark",
+   "alrmGlassBreak"
+  ],
+  "smokeCover": false,
+  "speaker": true,
+  "squareEventThumbnail": true,
+  "storage": {
+   "emmcSlotCount": 1,
+   "sdSlotCount": 0,
+   "ssdSlotCount": 0
+  },
+  "streamEncryptable": true,
+  "supportAccessLPOnly": true,
+  "supportAccessManagedByProtect": true,
+  "supportCustomRingtone": true,
+  "supportLicensePlateUnlock": true,
+  "supportMinMotionAdaptiveBitrate": true,
+  "supportStitchDistance": false,
+  "talkbackAuth": 2,
+  "teleport": true,
+  "thirdPartySip": false,
+  "touchFocus": false,
+  "truedaynight": true,
+  "twilioSip": false,
+  "twoFactorAuth": false,
+  "verticalFlip": false,
+  "verticalFlipWarning": false,
+  "videoCodecs": [
+   "h264",
+   "h265",
+   "av1",
+   "mjpg"
+  ],
+  "videoDeviceCount": 1,
+  "videoInputModes": [],
+  "videoMode": [
+   "default",
+   "sport",
+   "slowShutter",
+   "antiFlicker"
+  ],
+  "videoModeMaxFps": [
+   30,
+   30,
+   20,
+   30
+  ],
+  "videoSensorPerDeviceCount": 2,
+  "videoSourceCount": 2,
+  "welcomeLed": true,
+  "wifi": false
+ },
+ "fwVersion": "UVC.SAV539gP.v5.6.25.67.e213b15.261116.1122",
+ "hwrev": 3,
+ "model": "UVC G6 Entry",
+ "name": "UVC G6 Entry",
+ "protocolVersion": 67,
+ "rebootTimeoutSec": 30,
+ "semver": "5.6.25",
+ "upgradeTimeoutSec": 150
+}

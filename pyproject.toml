@@ -1,0 +1,33 @@
+[project]
+name = "g6emu"
+version = "0.1.9"
+description = "Emulated UniFi Protect G6 Entry for experiments (unofficial)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = [
+    "aiohttp>=3.10",
+    "aiomqtt>=2.5.1",
+    "cryptography>=43",
+]
+
+[project.optional-dependencies]
+# Smart detections reuse Keystone's AI Port pipeline (Apache-2.0); pinned, since it is an internal API.
+detect = ["keystone @ git+https://github.com/seeARMS/keystone@v0.1.15 ; python_version >= '3.12'"]
+
+[project.scripts]
+g6emu = "g6emu.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 120
+src = ["src"]
+
+[tool.hatch.metadata]
+allow-direct-references = true  # the `detect` extra pins Keystone to a git tag (not on PyPI)

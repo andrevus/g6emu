@@ -1,0 +1,167 @@
+import asyncio
+import uuid
+
+from g6emu import pb, tlv
+from g6emu.hub import DEVICE_ID, GUID_RAW, IP_ONLY, HubProfile, MqttLink, builtin_profile, hostname_for
+from g6emu.identity import Identity
+from g6emu.tlv import T
+
+TEMPLATE = [
+    (T.MODEL_V2, b"UA-Hub-Door-Mini"),
+    (T.PLATFORM, b"UA Hub Door Mini"),
+    (T.HOSTNAME, b"UA Hub Door Mini 0004"),
+    (T.UPTIME, b"\x00\x00\x00\x01"),
+    (IP_ONLY, bytes([192, 0, 2, 73])),
+    (T.IPINFO, bytes.fromhex("8cede1000004") + bytes([192, 0, 2, 73])),
+    (T.DEFAULT, b"\x00"),
+    (0x24, (8080).to_bytes(4, "big")),
+    (DEVICE_ID, b"8cede1000004"),
+    (0x2E, b"GA"),
+    (GUID_RAW, bytes(16)),
+]
+
+
+def test_hub_fields_swap_every_per_unit_value():
+    guid = str(uuid.uuid4())
+    mac = bytes.fromhex("8cede1aabbcc")
+    ip = bytes([192, 0, 2, 50])
+    profile = HubProfile(platform="UA Hub Door Mini", fields_template=TEMPLATE)
+    fields = dict(profile.fields(mac=mac, ip=ip, uptime=5, hostname=hostname_for("8CEDE1AABBCC"),
+                                 adopted=False, guid=guid))
+    assert fields[T.IPINFO] == mac + ip
+    assert fields[IP_ONLY] == ip
+    assert fields[DEVICE_ID] == b"8cede1aabbcc"
+    assert fields[GUID_RAW] == uuid.UUID(guid).bytes
+    assert fields[T.HOSTNAME] == b"UA Hub Door Mini bbcc"
+    assert fields[T.DEFAULT] == b"\x01"
+    assert fields[0x2E] == b"GA"
+    assert b"8cede1000004" not in tlv.encode(0, list(fields.items()))
+
+
+class _FakeClient:
+    def __init__(self):
+        self.published = []
+
+    async def publish(self, topic, payload):
+        self.published.append((topic, bytes(payload)))
+
+
+def _link(tmp_path):
+    ident = Identity(mac="8CEDE1AABBCC", guid=str(uuid.uuid4()))
+    ident.path = tmp_path / "identity.json"
+    return MqttLink(tmp_path, ident, ip="192.0.2.50", hostname="UA Hub Door Mini bbcc", fw="1.5.22", door=None)
+
+
+def test_stat_is_a_device_stat_wrapped_in_payloads(tmp_path):
+    link = _link(tmp_path)
+    meta, payload = pb.parse_rpc_message(link.stat("d021f9000003"))
+    assert meta == {}
+    stat = pb.decode(payload)
+    assert stat[1] == [b"8cede1aabbcc"] and stat[2] == [b"UA-Hub-Door-Mini"]
+
+
+def test_publish_initial_state_sends_action_change_and_wiring(tmp_path):
+    link = _link(tmp_path)
+    client = _FakeClient()
+    asyncio.run(link._publish_initial_state(client, "d021f9000003"))
+    by_topic = {t: p for t, p in client.published}
+    assert set(by_topic) == {
+        "/uctrl/d021f9000003/device/8cede1aabbcc/action/change",
+        "/uctrl/d021f9000003/device/8cede1aabbcc/wiring_bitmap",
+    }
+    _, actions = pb.parse_rpc_message(by_topic["/uctrl/d021f9000003/device/8cede1aabbcc/action/change"])
+    body = pb.decode(actions)
+    assert len(body[1]) == 3 and len(body[2]) == len(MqttLink.INITIAL_POWER)
+    _, wiring = pb.parse_rpc_message(by_topic["/uctrl/d021f9000003/device/8cede1aabbcc/wiring_bitmap"])
+    assert pb.decode(wiring) == {1: [MqttLink.WIRING_BITMAP]}
+
+
+def test_config_update_acks_on_response_topic(tmp_path):
+    link = _link(tmp_path)
+    client = _FakeClient()
+    # revision + token but no db_url, so the deferred apply takes its skip path without any network.
+    body = pb.encode([(1, 42), (7, "tok-abcdef1234")])
+    request = pb.rpc_message({"path": "/config/update", "requestId": "xy9zz"}, body)
+    topic = "/uctrl/CTRL/device/8cede1aabbcc/rpc/CTRL/request"
+
+    async def run():
+        await link._on_message(client, topic, request)
+        await asyncio.sleep(0)  # let the deferred _apply_config task run
+
+    asyncio.run(run())
+
+    acks = [(t, p) for t, p in client.published if t.endswith("/response")]
+    assert len(acks) == 1
+    response_topic, payload = acks[0]
+    assert response_topic == "/uctrl/CTRL/device/8cede1aabbcc/rpc/CTRL/response"
+    meta, success = pb.parse_rpc_message(payload)
+    assert meta == {"path": "/config/update", "requestId": "xy9zz", "code": "0", "error": "none"}
+    assert success == b"success"
+    assert link.access_token == "tok-abcdef1234"
+    assert (tmp_path / "access_token").read_text() == "tok-abcdef1234"
+
+
+def test_rpc_reply_carries_success_code(tmp_path):
+    # Without code=0 the console reads -104, never sees success, and UnlockByLocation blocks until timeout.
+    link = _link(tmp_path)
+    client = _FakeClient()
+    request = pb.rpc_message({"path": "/relay/unlock", "requestId": "Ab3Xy"}, b"")
+    topic = "/uctrl/CTRL/device/8cede1aabbcc/rpc/CTRL/request"
+
+    asyncio.run(link._on_message(client, topic, request))
+
+    acks = [(t, p) for t, p in client.published if t.endswith("/response")]
+    assert len(acks) == 1
+    meta, success = pb.parse_rpc_message(acks[0][1])
+    assert meta == {"path": "/relay/unlock", "requestId": "Ab3Xy", "code": "0", "error": "none"}
+    assert success == b"success"
+
+
+def test_applied_revision_rides_in_later_stats(tmp_path):
+    link = _link(tmp_path)
+    link._save_revision(42)
+    assert link.report_attrs("CTRL")["revision"] == "42"
+    _, payload = pb.parse_rpc_message(link.stat("CTRL"))
+    assert b"revision=42" in pb.decode(payload)[4]
+
+
+def test_factory_reset_forgets_adoption_for_relink(tmp_path):
+    # The dashboard's reset, then power off/on, must not reconnect to Access with the old adoption.
+    async def flow():
+        link = _link(tmp_path)
+        link._adopt = {"controller_id": "c1", "broker_address": "tls://192.0.2.1:12812"}
+        link.enabled = False
+        link.factory_reset()
+        link.set_enabled(True)
+        assert link.task is None and link._adopt == {} and not link.identity.adopted
+    asyncio.run(flow())
+
+
+def test_hass_event_door_posts_event_with_token():
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from g6emu.hub import HassEventDoor
+
+    seen = {}
+
+    async def handler(request):
+        seen.update(path=request.path, auth=request.headers.get("Authorization"), body=await request.json())
+        return web.json_response({"message": "Event g6emu_unlock fired."})
+
+    async def flow():
+        app = web.Application()
+        app.router.add_post("/api/events/{event}", handler)
+        async with TestServer(app) as server:
+            door = HassEventDoor("g6emu_unlock", "tok", api=str(server.make_url("/api")))
+            return await door.open()
+
+    assert asyncio.run(flow())
+    assert seen == {"path": "/api/events/g6emu_unlock", "auth": "Bearer tok", "body": {"source": "unifi_access"}}
+
+
+def test_builtin_profile_is_a_hub_without_a_real_units_identity():
+    profile = builtin_profile()
+    assert profile.platform == "UA Hub Door Mini" and profile.firmware.startswith("DOOR_MINI.")
+    fields = dict(profile.fields_template)
+    assert fields[GUID_RAW] == bytes(16) and fields[IP_ONLY] == bytes([192, 0, 2, 1])

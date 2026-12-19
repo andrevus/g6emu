@@ -1,0 +1,23 @@
+g6emu: unofficial UniFi Protect G6 Entry emulator.
+Licensed under the Apache License, Version 2.0.
+
+Not affiliated with, endorsed by, or sponsored by Ubiquiti Inc. Contains no vendor
+firmware or proprietary binaries.
+
+Portions (discovery responder, Ubiquiti OUI list) are adapted from Keystone
+(https://github.com/seeARMS/keystone), Apache-2.0.
+Stream framing helpers (src/g6emu/avc.py) are adapted from Keystone's aiport_flv.py, Apache-2.0.
+
+src/g6emu/hevc.py is adapted from reolink-unifi-protect
+(https://github.com/thecrazymonkey/reolink-unifi-protect), MIT License,
+Copyright (c) 2023 Keshav Varma:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+  and associated documentation files (the "Software"), to deal in the Software without restriction,
+  including without limitation the rights to use, copy, modify, merge, publish, distribute,
+  sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions: The above copyright notice and this
+  permission notice shall be included in all copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
+
+Protocol facts also come from rjmotion/pyunifiwire's SPEC.md (MIT).
