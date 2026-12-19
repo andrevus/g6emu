@@ -103,6 +103,16 @@ To release, set the same version in `pyproject.toml` and `ha-app/config.yaml` (a
 then push a `v<version>` tag. The Release workflow builds the app image and pushes it to
 `ghcr.io/andrevus/g6emu-amd64`. Home Assistant then offers the update.
 
+## Acknowledgements
+
+g6emu would not exist without [Keystone](https://github.com/seeARMS/keystone) by Colin Armstrong. Keystone
+showed that a self-hosted service can pass for real UniFi hardware, and parts of its code (discovery,
+H.264 framing for Protect) are adapted here. Its AI Port pipeline also powers the smart detections.
+Thank you!
+
+Thanks also to [reolink-unifi-protect](https://github.com/thecrazymonkey/reolink-unifi-protect) and
+[pyunifiwire](https://github.com/rjmotion/pyunifiwire) for their notes on Protect's stream format.
+
 ## Licence
 
 Apache-2.0. Some files are adapted from [Keystone](https://github.com/seeARMS/keystone) (Apache-2.0)
