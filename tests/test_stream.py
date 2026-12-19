@@ -1,6 +1,7 @@
 import asyncio
 import shutil
 import struct
+import time
 
 import pytest
 
@@ -163,7 +164,6 @@ def test_test_pattern_reaches_a_fake_protect(codec):
 
 def test_snapshot_serves_a_fresh_decoded_frame_without_ffmpeg(monkeypatch):
     import asyncio
-    import time
 
     from g6emu.stream import Source, StreamManager
 
@@ -188,6 +188,7 @@ def test_repeated_stream_request_reconnects(monkeypatch):
             self.dest, self.stream_name = dest, stream_name
 
         def start(self):
+            self.started_at = time.monotonic()
             started.append(self.stream_name)
 
         async def stop(self):
@@ -198,6 +199,47 @@ def test_repeated_stream_request_reconnects(monkeypatch):
     video = {"video1": {"width": 1920, "height": 1080, "type": "h264", "avSerializer": {
         "destinations": ["tcp://192.0.2.1:7550?retryInterval=1"], "parameters": {"streamName": "abc"}}}}
 
-    asyncio.run(manager.apply(video))
-    asyncio.run(manager.apply(video))
+    async def scenario():
+        await manager.apply(video)
+        await manager.apply(video)  # Protect repeating itself while the stream starts: keep it
+        assert started == ["abc"] and stopped == []
+        manager.pushers["video1"].started_at = time.monotonic() - stream_mod.REREQUEST_GRACE_S - 1
+        await manager.apply(video)  # later, it has really lost the stream: reconnect
+
+    asyncio.run(scenario())
     assert started == ["abc", "abc"] and stopped == ["abc"]
+
+
+def test_ffmpeg_errors_never_log_the_camera_password():
+    from g6emu.stream import redact
+
+    err = "Error opening input file rtsp://admin:s3cret@192.0.2.20:554/cam/realmonitor?channel=1&subtype=0."
+    assert "s3cret" not in redact(err) and "rtsp://***@192.0.2.20:554/cam" in redact(err)
+
+
+def test_a_busy_camera_makes_every_channel_wait(monkeypatch):
+    """A 503 from the camera sets a cooldown on the shared source, so channels stop hammering it."""
+    from g6emu import stream as stream_mod
+    from g6emu.stream import Channel, StreamPusher
+
+    source = Source("rtsp://192.0.2.10/main")
+    pusher = StreamPusher(source, Channel.from_config("video1", {"width": 1920, "height": 1080, "type": "h264"}),
+                          "abc", ("192.0.2.1", 7550))
+    sleeps = []
+
+    async def refused():
+        raise OSError("ffmpeg exited (8): method OPTIONS failed: 503 Service Unavailable")
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) >= 3:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(pusher, "_run_once", refused)
+    monkeypatch.setattr(stream_mod.asyncio, "sleep", fake_sleep)
+    try:
+        asyncio.run(pusher._run_forever())
+    except asyncio.CancelledError:
+        pass
+    assert source.busy_until > time.monotonic() + stream_mod.SOURCE_BUSY_COOLDOWN_S - 5
+    assert sleeps[1] > stream_mod.SOURCE_BUSY_COOLDOWN_S - 5  # the next attempt waits out the cooldown

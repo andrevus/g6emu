@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import shutil
 import struct
 import sys
@@ -245,6 +246,7 @@ class Source:
     # opening an extra RTSP connection per thumbnail, which the camera's connection limit can refuse
     letterbox: bool = False  # fit an RTSP feed into the channel's aspect with black bars (e.g. a 16:9
     # camera into the G6 Entry's 3:4 portrait frame); forces a re-encode on the affected channels
+    busy_until: float = 0.0  # monotonic time until which nothing connects, after the camera refused (503)
 
     def url_for(self, channel: Channel) -> str:
         if channel.package:
@@ -335,6 +337,38 @@ def parse_destination(dest: str) -> tuple[str, int] | None:
     return parts.hostname, parts.port
 
 
+# A camera at its RTSP connection limit answers 503 to everything until sessions free up. Retrying at
+# once (each channel on its own) keeps it full, so every channel then waits this long before trying again.
+SOURCE_BUSY_COOLDOWN_S = 20.0
+_CREDENTIALS = re.compile(r"(\w+://)[^/@\s]+@")
+
+
+def redact(text: str) -> str:
+    """Hide user:password in any URL, e.g. in ffmpeg's error output, before it reaches the log."""
+    return _CREDENTIALS.sub(r"\1***@", text)
+
+
+def source_busy(error: str) -> bool:
+    """Whether ffmpeg failed because the camera refused the connection with a 5xx (usually 503)."""
+    return "5XX Server Error" in error or "503" in error
+
+
+async def stop_ffmpeg(proc: asyncio.subprocess.Process) -> None:
+    """End ffmpeg gracefully, so it sends the camera an RTSP TEARDOWN and the session is freed at once.
+
+    A killed ffmpeg leaves the session open on the camera until it times out, and a camera with a small
+    connection limit then refuses new ones.
+    """
+    if proc.returncode is not None:
+        return
+    proc.terminate()
+    try:
+        await asyncio.wait_for(proc.wait(), 3)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+
+
 class StreamPusher:
     """One channel: ffmpeg -> FlvRewriter -> TCP, restarted until stopped."""
 
@@ -342,9 +376,11 @@ class StreamPusher:
         self.source, self.channel, self.stream_name, self.dest = source, channel, stream_name, dest
         self.task: asyncio.Task[None] | None = None
         self.rewriter: FlvRewriter | None = None
+        self.started_at = 0.0  # monotonic time of start(), to ignore Protect's rapid identical re-requests
 
     def start(self) -> None:
         if self.task is None or self.task.done():
+            self.started_at = time.monotonic()
             self.task = asyncio.create_task(self._run_forever(), name=f"stream-{self.channel.name}")
 
     async def stop(self) -> None:
@@ -357,11 +393,17 @@ class StreamPusher:
     async def _run_forever(self) -> None:
         backoff = 2.0
         while True:
+            if (wait := self.source.busy_until - time.monotonic()) > 0:
+                await asyncio.sleep(wait)
             started = time.monotonic()
             try:
                 await self._run_once()
             except (OSError, ValueError, asyncio.IncompleteReadError) as exc:
-                LOG.warning("%s stream failed: %s", self.channel.name, exc)
+                LOG.warning("%s stream failed: %s", self.channel.name, redact(str(exc)))
+                if source_busy(str(exc)):
+                    self.source.busy_until = time.monotonic() + SOURCE_BUSY_COOLDOWN_S
+                    LOG.warning("%s: the camera refused the connection (busy); all channels wait %.0f s",
+                                self.channel.name, SOURCE_BUSY_COOLDOWN_S)
             if time.monotonic() - started > 60:
                 backoff = 2.0
             LOG.info("%s stream restarting in %.0f s", self.channel.name, backoff)
@@ -394,15 +436,14 @@ class StreamPusher:
             raise OSError(f"ffmpeg exited ({proc.returncode}): {err[-300:]}")
         finally:
             back_channel.cancel()
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
+            await stop_ffmpeg(proc)
             writer.close()
             with contextlib.suppress(OSError):
                 await writer.wait_closed()
 
 
 LATEST_FRAME_MAX_AGE_S = 2.0
+REREQUEST_GRACE_S = 30.0  # a repeat of the same stream request within this long after (re)starting is ignored
 
 
 class StreamManager:
@@ -452,7 +493,12 @@ class StreamManager:
             if current is not None:
                 # Protect asks again for a stream we already push when it has lost track of it (e.g. after
                 # its service restarts): it then waits for a NEW connection, so reconnect instead of ignoring it.
+                # It also repeats the request every few seconds while a stream is still starting; restarting
+                # on each of those opens connection after connection to the camera, until it refuses them.
                 if (current.dest, current.stream_name) == (dest, stream_name):
+                    if time.monotonic() - current.started_at < REREQUEST_GRACE_S:
+                        LOG.debug("%s re-requested by Protect while starting; keeping it", name)
+                        continue
                     LOG.info("%s re-requested by Protect; reconnecting", name)
                 await current.stop()
             channel = Channel.from_config(name, cfg)
@@ -489,10 +535,10 @@ class StreamManager:
         try:
             jpeg, err = await asyncio.wait_for(proc.communicate(), 15)
         except TimeoutError:
-            proc.kill()
+            await stop_ffmpeg(proc)
             return None
         if not jpeg:
-            LOG.warning("Snapshot failed: %s", err.decode(errors="replace")[-300:])
+            LOG.warning("Snapshot failed: %s", redact(err.decode(errors="replace")[-300:]))
         return jpeg or None
 
     async def stop_all(self) -> None:

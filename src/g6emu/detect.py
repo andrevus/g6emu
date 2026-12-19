@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from .stream import _ffmpeg
+from .stream import _ffmpeg, redact, stop_ffmpeg
 
 LOG = logging.getLogger(__name__)
 
@@ -170,11 +170,9 @@ class FrameReader:
                     yield buf.getvalue()
             except asyncio.IncompleteReadError:
                 err = (await proc.stderr.read()).decode(errors="replace").strip() if proc.stderr else ""
-                LOG.warning("Detection frame reader stopped: %s", err[-200:] or "stream ended")
+                LOG.warning("Detection frame reader stopped: %s", redact(err[-200:]) or "stream ended")
             finally:
-                if proc.returncode is None:
-                    proc.kill()
-                    await proc.wait()
+                await stop_ffmpeg(proc)
             backoff = 2.0 if time.monotonic() - started > 60 else min(backoff * 2, 30.0)
             await asyncio.sleep(backoff)
 
