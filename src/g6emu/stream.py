@@ -353,20 +353,22 @@ def source_busy(error: str) -> bool:
     return "5XX Server Error" in error or "503" in error
 
 
-async def stop_ffmpeg(proc: asyncio.subprocess.Process) -> None:
+async def stop_ffmpeg(proc: asyncio.subprocess.Process, grace_s: float = 3.0) -> None:
     """End ffmpeg gracefully, so it sends the camera an RTSP TEARDOWN and the session is freed at once.
 
     A killed ffmpeg leaves the session open on the camera until it times out, and a camera with a small
-    connection limit then refuses new ones.
+    connection limit then refuses new ones. Its output is drained while it exits: asyncio reports a process
+    as finished only once its pipes close, and a full, unread stdout pipe would never close.
     """
     if proc.returncode is not None:
         return
     proc.terminate()
     try:
-        await asyncio.wait_for(proc.wait(), 3)
+        await asyncio.wait_for(proc.communicate(), grace_s)
     except TimeoutError:
         proc.kill()
-        await proc.wait()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.communicate(), grace_s)
 
 
 class StreamPusher:

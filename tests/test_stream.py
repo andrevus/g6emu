@@ -243,3 +243,22 @@ def test_a_busy_camera_makes_every_channel_wait(monkeypatch):
         pass
     assert source.busy_until > time.monotonic() + stream_mod.SOURCE_BUSY_COOLDOWN_S - 5
     assert sleeps[1] > stream_mod.SOURCE_BUSY_COOLDOWN_S - 5  # the next attempt waits out the cooldown
+
+
+def test_stop_ffmpeg_returns_even_when_the_process_floods_stdout_and_ignores_sigterm():
+    """A stuck stop would block the control link, which awaits stream changes."""
+    import sys
+
+    from g6emu.stream import stop_ffmpeg
+
+    script = "import signal,sys\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nwhile True: sys.stdout.write('x'*65536)"
+
+    async def scenario():
+        proc = await asyncio.create_subprocess_exec(sys.executable, "-c", script, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE)
+        await proc.stdout.read(10)
+        await asyncio.sleep(0.3)  # let the pipe fill up
+        await asyncio.wait_for(stop_ffmpeg(proc, grace_s=0.5), 5)
+        assert proc.returncode is not None
+
+    asyncio.run(scenario())
