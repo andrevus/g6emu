@@ -70,7 +70,12 @@ with `g6emu capture`.
 
 ## Home Assistant
 
-g6emu installs like any other Home Assistant app (add-on):
+g6emu installs like any other Home Assistant app (add-on). This button adds the repository and opens
+the app in your Home Assistant:
+
+[![Open the G6 Entry emulator in Home Assistant](https://my.home-assistant.io/badges/supervisor_app.svg)](https://my.home-assistant.io/redirect/supervisor_app/?app=759482e6_g6emu&repository_url=https%3A%2F%2Fgithub.com%2Fandrevus%2Fg6emu)
+
+Or by hand:
 
 1. Go to **Settings → Apps → App store**. Open the **⋮** menu, choose **Repositories** and add
    `https://github.com/andrevus/g6emu`.
