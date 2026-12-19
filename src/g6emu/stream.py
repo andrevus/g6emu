@@ -273,7 +273,7 @@ class Source:
         audio = ["-c:a", "aac", "-ar", str(AUDIO_RATE), "-ac", "1", "-b:a", "32k"]
         if self.url_for(channel) in SYNTHETIC:  # separate generated audio track rides on input 1
             return ["-map", "0:v", "-map", "1:a", *self.video_args(channel), *audio]
-        return ["-map", "0:v:0", "-map", "0:a:0?", *self.video_args(channel), "-c:a", "copy"]  # the feed's AAC
+        return ["-map", "0:v:0", "-map", "0:a:0?", *self.video_args(channel), *audio]
 
     def letterbox_vf(self, channel: Channel) -> list[str]:
         """Scale an RTSP feed to fit the channel's frame, then pad to it with black bars (keeps aspect)."""
