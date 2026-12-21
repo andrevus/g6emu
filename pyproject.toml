@@ -1,6 +1,6 @@
 [project]
 name = "g6emu"
-version = "0.2.5"
+version = "0.2.6"
 description = "Emulated UniFi Protect G6 Entry for experiments (unofficial)"
 readme = "README.md"
 requires-python = ">=3.11"

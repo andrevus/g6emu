@@ -1,9 +1,10 @@
 import asyncio
+import json
 import time
 import uuid
 
 from g6emu import pb, tlv
-from g6emu.hub import DEVICE_ID, GUID_RAW, IP_ONLY, HubProfile, MqttLink, builtin_profile, hostname_for
+from g6emu.hub import DEVICE_ID, GUID_RAW, IP_ONLY, HubApi, HubProfile, MqttLink, builtin_profile, hostname_for
 from g6emu.identity import Identity
 from g6emu.tlv import T
 
@@ -138,6 +139,13 @@ def _unlock_events(tmp_path, door):
     asyncio.run(link._unlock(client, "CTRL", body))
     return [pb.parse_rpc_message(p) for t, p in client.published
             if t == "/uctrl/CTRL/device/8cede1aabbcc/access_event"]
+
+
+def test_ports_are_a_list(tmp_path):
+    # Access decodes `data` into a list type and answers its own UI with an error if it gets an object.
+    link = _link(tmp_path)
+    reply = HubApi(tmp_path, link.identity, link)._respond("/api/v2/ports")
+    assert json.loads(reply.body) == {"code": 0, "msg": "success", "data": []}
 
 
 def test_unlock_reports_an_access_event(tmp_path):

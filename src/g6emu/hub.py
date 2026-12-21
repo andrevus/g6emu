@@ -643,11 +643,11 @@ class HubApi:
         if path == "/api/v2/wiring_state":
             return self._ok({"wiring_state_bitmap": 0})
         if path == "/api/v2/ports":
-            return self._ok({"ports": []})
+            return self._ok([])  # a list: Access fails to parse an object here
         return self._ok({})
 
     @staticmethod
-    def _ok(data: dict) -> web.Response:
+    def _ok(data: dict | list) -> web.Response:
         return web.json_response({"code": 0, "msg": "success", "data": data})
 
 
