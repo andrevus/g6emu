@@ -230,6 +230,35 @@ def test_hub_power_routes_auth(tmp_path):
     asyncio.run(_hub_power_routes_auth(tmp_path))
 
 
+async def _exit_reaches_the_hub(tmp_path, monkeypatch):
+    # HA posts to :8099 with the control token; the hub (:8098) only answers the loopback proxy.
+    link = _hub(tmp_path / "hub")
+    presses = []
+
+    async def exit_button():
+        presses.append(1)
+        return link.connected
+
+    monkeypatch.setattr(link, "exit_button", exit_button)
+    hub_app = web.Application()
+    add_ui_routes(hub_app, link)
+    async with TestClient(TestServer(hub_app)) as hub:
+        assert (await hub.post("/ui/exit")).status == 403
+        monkeypatch.setattr(status, "HUB_PORT", hub.port)
+        api = _camera(tmp_path / "cam")
+        async with TestClient(TestServer(api.app())) as cam:
+            assert (await cam.post("/exit")).status == 401 and presses == []
+            auth = {"Authorization": f"Bearer {api.token}"}
+            assert (await cam.post("/exit", headers=auth)).status == 503  # the hub has no Access link
+            link.connected = True
+            assert (await cam.post("/exit", headers=auth)).status == 200
+    assert len(presses) == 2
+
+
+def test_exit_reaches_the_hub(tmp_path, monkeypatch):
+    asyncio.run(_exit_reaches_the_hub(tmp_path, monkeypatch))
+
+
 async def _camera_proxies_hub_reset(tmp_path):
     # :8099's /ui/hub-reset proxies to the hub (:8098) over loopback, fetching the hub's own nonce.
     link = _hub(tmp_path / "hub")

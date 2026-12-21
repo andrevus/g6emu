@@ -1,6 +1,7 @@
 """Local control API for automations (Home Assistant `rest_command`, scripts).
 
     POST /ring    Authorization: Bearer <token>   -> press the doorbell
+    POST /exit    Authorization: Bearer <token>   -> report a press of the door's exit button to Access
     GET  /health                                  -> {"adopted": ..., "connected": ...}
 
 The token lives in <state-dir>/control.token (created on first start).
@@ -47,6 +48,7 @@ class ControlApi:
     def app(self) -> web.Application:
         app = web.Application()
         app.router.add_post("/ring", self.ring)
+        app.router.add_post("/exit", self.exit_button)
         app.router.add_post("/ui/ring", self.ui_ring)
         app.router.add_post("/ui/power", self.ui_power)
         app.router.add_post("/ui/hub-power", self.ui_hub_power)
@@ -104,6 +106,12 @@ class ControlApi:
             return web.json_response({"error": "unauthorized"}, status=401)
         return await self._press(request)
 
+    async def exit_button(self, request: web.Request) -> web.Response:
+        if not self._authorized(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        LOG.info("Exit button reported by %s", request.remote)
+        return await self._proxy_to_hub("/ui/exit")
+
     async def ui_ring(self, request: web.Request) -> web.Response:
         """Ring from the dashboard's button: loopback-only, and gated by the page's per-process nonce.
 
@@ -148,7 +156,7 @@ class ControlApi:
         return await self._proxy_to_hub("/ui/reset")
 
     async def _proxy_to_hub(self, path: str) -> web.Response:
-        """POST a dashboard control to the hub's :8098 process over loopback, fetching its nonce first.
+        """POST a control to the hub's :8098 process over loopback, fetching its nonce first.
 
         The browser only ever talks to this same-origin server; it then makes the loopback call to the
         hub, reading the hub's own nonce (served only to loopback, never with CORS) so a page can never

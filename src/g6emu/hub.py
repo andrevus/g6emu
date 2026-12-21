@@ -548,24 +548,47 @@ class MqttLink:
         return data
 
     async def _unlock(self, client: aiomqtt.Client, controller: str, body: bytes) -> None:
-        topic = self.topic(controller, "action/change")
-        relay = {"input_d1_button": "off", "input_d1_dps": "off"}
         self._record_event("unlock", self.door.label if self.door is not None else "no door configured")
         opened = True
         if self.door is not None:
             opened = await self.door.open()
         else:
             LOG.warning("Unlock requested but no door backend is configured")
-        await client.publish(topic, pb.rpc_message({}, pb.io_action_changes({**relay, "output_d1_lock_relay": "on"})))
+        await self._publish_io(client, controller, output_d1_lock_relay="on")
         self.relay = True
         self._record_event("relay", "on")
         if opened:  # Access writes its activity-log entry from this, not from the relay change
-            event = pb.remote_unlock_event(self.device_id, pb.relay_unlock(body), int(time.time()))
-            await client.publish(self.topic(controller, "access_event"), pb.rpc_message({}, event))
+            await self._publish_access_event(client, controller, "REMOTE_THROUGH_UAH", pb.relay_unlock(body))
         await asyncio.sleep(self.RELAY_PULSE)
-        await client.publish(topic, pb.rpc_message({}, pb.io_action_changes({**relay, "output_d1_lock_relay": "off"})))
+        await self._publish_io(client, controller)
         self.relay = False
         self._record_event("relay", "off")
+
+    async def exit_button(self) -> bool:
+        """Report a press of the door's exit button (request to exit, REX); the door is opened elsewhere.
+
+        "REX" is the hub firmware's authentication type for its button input. No real press has been captured,
+        so the empty user is an assumption: nobody identifies themselves at the button.
+        """
+        client, controller = self.client, self.controller
+        if client is None or not self.connected:
+            return False
+        self._record_event("exit", "exit button")
+        await self._publish_io(client, controller, input_d1_button="on")
+        await self._publish_access_event(client, controller, "REX", pb.RelayUnlock("", "", "", ""))
+        await self._publish_io(client, controller)
+        LOG.info("Exit button pressed -> Access")
+        return True
+
+    async def _publish_io(self, client: aiomqtt.Client, controller: str, **changes: str) -> None:
+        """Report the hub's inputs and outputs: everything off, except `changes`."""
+        actions = pb.io_action_changes({**self.INITIAL_ACTIONS, **changes})
+        await client.publish(self.topic(controller, "action/change"), pb.rpc_message({}, actions))
+
+    async def _publish_access_event(self, client: aiomqtt.Client, controller: str, authentication_type: str,
+                                    unlock: pb.RelayUnlock) -> None:
+        event = pb.access_event(self.device_id, authentication_type, unlock, int(time.time()))
+        await client.publish(self.topic(controller, "access_event"), pb.rpc_message({}, event))
 
 
 class HubApi:
@@ -629,7 +652,7 @@ class HubApi:
 
 
 def add_ui_routes(app: web.Application, mqtt: MqttLink) -> None:
-    """Wire the dashboard's hub controls (power, Factory-reset) onto the status app, loopback/nonce-gated.
+    """Wire the hub controls (power, factory reset, exit button) onto the status app, loopback/nonce-gated.
 
     The :8099 page can't POST here cross-origin, so its control server proxies the click over loopback
     after reading the nonce from `/ui/nonce` (served only to loopback, never with CORS). That keeps a
@@ -657,6 +680,14 @@ def add_ui_routes(app: web.Application, mqtt: MqttLink) -> None:
         mqtt.factory_reset()
         return web.json_response({"status": "ok"})
 
+    async def exit_button(request: web.Request) -> web.Response:
+        if not loopback_nonce_ok(request, nonce):
+            return web.json_response({"error": "forbidden"}, status=403)
+        if not await mqtt.exit_button():
+            return web.json_response({"error": "not connected to Access"}, status=503)
+        return web.json_response({"status": "ok"})
+
     app.router.add_get("/ui/nonce", serve_nonce)
+    app.router.add_post("/ui/exit", exit_button)
     app.router.add_post("/ui/power", power)
     app.router.add_post("/ui/reset", reset)

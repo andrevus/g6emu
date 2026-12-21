@@ -149,6 +149,8 @@ an entry device rings Protect natively.
 - After a remote unlock the real hub also publishes an `AccessEvent` (uah.proto) to `/uctrl/<console>/device/<id>/access_event`:
   the `UserId` from `/relay/unlock`, `authentication_type: REMOTE_THROUGH_UAH`, `success: true`. Access writes the
   "Access Granted (Remote)" activity entry from it; the relay change on `action/change` alone logs nothing.
+- The hub's exit-button input is `input_d1_button`, and its firmware has the `authentication_type` `REX`, which Access logs
+  as "Access Granted (REX)". No press of a real hub's button was captured, so the empty `user_id` we send is an assumption.
 - Camera-to-Protect events seen: `EventStreamChanged`, `EventFeatureFlagsUpdated`, `EventTeleportState`,
   `EventPoorNetwork`, `EventIspSceneStatus`, `EventIspSettingsChanged`, `EventAccessSettingsChanged`,
   `EventSDCardUnmounted`, `EventTransferRequestStatus`, `EventAccess`, `MCUEventMessage`.

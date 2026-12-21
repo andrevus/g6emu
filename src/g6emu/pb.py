@@ -137,12 +137,12 @@ def relay_unlock(data: bytes) -> RelayUnlock:
 # uah.proto: AccessEvent { device_id = 1; access_device_id = 2; user_id = 3; user_type = 4; ...;
 #            required location_id = 6; authentication_type = 7; ...; int32 reason_code = 10;
 #            required success = 11; ...; int64 timestamp = 15; ...; source = 17; ...; viewer_id = 22; ... }
-def remote_unlock_event(device_id: str, unlock: RelayUnlock, timestamp: int) -> bytes:
-    """The AccessEvent a real UA Hub Door Mini reports after a remote unlock; Access logs the entry from it."""
+def access_event(device_id: str, authentication_type: str, unlock: RelayUnlock, timestamp: int) -> bytes:
+    """The AccessEvent a UA Hub Door Mini reports when it lets someone through; Access logs the entry from it."""
     return encode([
         (1, device_id), (2, unlock.access_device_id), (3, unlock.user_id), (4, "user"),
         (6, ""),  # location_id is a required field, which the real hub leaves empty here
-        (7, "REMOTE_THROUGH_UAH"), (10, 0), (11, True), (15, timestamp),
+        (7, authentication_type), (10, 0), (11, True), (15, timestamp),
         (17, unlock.source), (22, unlock.viewer_id),
     ])
 

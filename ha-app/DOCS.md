@@ -15,7 +15,7 @@ Unofficial; not affiliated with Ubiquiti. Source and protocol notes: https://git
   | --- | --- |
   | TCP 443 | The camera's API, which the console dials |
   | TCP 8080 | The hub's management API |
-  | TCP 8099 | The status page and the ring API |
+  | TCP 8099 | The status page and the ring and exit API |
   | UDP 10001 | Discovery |
 
   If another app already holds 443 or 8080 on the host's address, give the host a second LAN address
@@ -73,6 +73,13 @@ automation:
         target:
           entity_id: button.<your_door_open_button>
 ```
+
+### Exit button
+
+Does Home Assistant see your door's exit button? Then the hub can report each press to Access, which logs it as a
+request to exit (REX). Send `POST /exit` to port 8099 with the same token as for ringing. The app only reports the
+press; it doesn't open the door. The example is in
+[docs/home-assistant.md](https://github.com/andrevus/g6emu/blob/main/docs/home-assistant.md).
 
 ## Updating
 

@@ -239,7 +239,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   .ev-row { display: flex; align-items: baseline; gap: 12px; padding: 9px 14px; border-bottom: 1px solid color-mix(in oklch, var(--border) 55%, transparent); }
   .ev-row:last-child { border-bottom: 0; }
   .ev-type { flex: none; width: 104px; font-weight: 600; font-size: 12px; }
-  .ev-unlock, .ev-ring { color: var(--info); }
+  .ev-unlock, .ev-exit, .ev-ring { color: var(--info); }
   .ev-configupdate { color: var(--warning); }
   .ev-dbfetch { color: var(--success); }
   .ev-relay { color: var(--muted-foreground); }
@@ -462,7 +462,7 @@ function hubTiles(d) {
   ];
 }
 
-const EV_FILTERS = ["all", "unlock", "relay"];
+const EV_FILTERS = ["all", "unlock", "exit", "relay"];
 
 function eventsFrame(side, events) {
   const frame = el("section", "events-frame");

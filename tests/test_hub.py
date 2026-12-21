@@ -157,6 +157,26 @@ def test_failed_door_reports_no_access_event(tmp_path):
     assert _unlock_events(tmp_path, _Door(opens=False)) == []
 
 
+def test_exit_button_reports_rex_without_opening_the_door(tmp_path):
+    link = _link(tmp_path)
+    link.door = _Door(opens=True)
+    client = _FakeClient()
+    assert asyncio.run(link.exit_button()) is False  # no Access link
+
+    link.client, link.connected, link.controller = client, True, "CTRL"
+    assert asyncio.run(link.exit_button()) is True
+
+    base = "/uctrl/CTRL/device/8cede1aabbcc/"
+    assert [t.removeprefix(base) for t, _ in client.published] == ["action/change", "access_event", "action/change"]
+    pressed, event, released = (pb.parse_rpc_message(p)[1] for _, p in client.published)
+    off = {"input_d1_button": "off", "output_d1_lock_relay": "off", "input_d1_dps": "off"}
+    assert pressed == pb.io_action_changes({**off, "input_d1_button": "on"})
+    assert released == pb.io_action_changes(off)
+    fields = pb.decode(event)
+    assert fields[7] == [b"REX"] and fields[11] == [1] and fields[3] == [b""] and fields[6] == [b""]
+    assert [e["kind"] for e in link.events] == ["exit"]
+
+
 def test_applied_revision_rides_in_later_stats(tmp_path):
     link = _link(tmp_path)
     link._save_revision(42)
