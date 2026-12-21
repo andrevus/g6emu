@@ -54,6 +54,7 @@ class ControlApi:
         app.router.add_post("/ui/hub-power", self.ui_hub_power)
         app.router.add_post("/ui/reset", self.ui_reset)
         app.router.add_post("/ui/hub-reset", self.ui_hub_reset)
+        app.router.add_post("/ui/hub-exit", self.ui_hub_exit)
         app.router.add_get("/health", self.health)
         app.router.add_get("/hub/events", self.hub_events)
         status.register(app, self.snapshot, self.device.status_bus, serve_page=True, ring_nonce=self.ui_nonce)
@@ -154,6 +155,13 @@ class ControlApi:
         if not status.loopback_nonce_ok(request, self.ui_nonce):
             return web.json_response({"error": "forbidden"}, status=403)
         return await self._proxy_to_hub("/ui/reset")
+
+    async def ui_hub_exit(self, request: web.Request) -> web.Response:
+        """Report an exit-button press from the dashboard; like /exit, but gated by the page's nonce."""
+        if not status.loopback_nonce_ok(request, self.ui_nonce):
+            return web.json_response({"error": "forbidden"}, status=403)
+        LOG.info("Exit button reported from the dashboard (%s)", request.remote)
+        return await self._proxy_to_hub("/ui/exit")
 
     async def _proxy_to_hub(self, path: str) -> web.Response:
         """POST a control to the hub's :8098 process over loopback, fetching its nonce first.

@@ -56,7 +56,7 @@ async def _serves_single_page():
     # The dashboard page lives on one server only (the camera's), with the ring nonce baked in.
     async with TestClient(TestServer(_app(dict, Broadcaster(), serve_page=True, ring_nonce="n0nce"))) as client:
         page = await (await client.get("/")).text()
-    assert "EventSource" in page and "Ring (test)" in page
+    assert "EventSource" in page and "Ring (test)" in page and "Exit request (test)" in page
     assert "n0nce" in page and "%RING_NONCE%" not in page
 
 
@@ -252,7 +252,11 @@ async def _exit_reaches_the_hub(tmp_path, monkeypatch):
             assert (await cam.post("/exit", headers=auth)).status == 503  # the hub has no Access link
             link.connected = True
             assert (await cam.post("/exit", headers=auth)).status == 200
-    assert len(presses) == 2
+            assert len(presses) == 2
+
+            assert (await cam.post("/ui/hub-exit")).status == 403 and len(presses) == 2  # no nonce
+            assert (await cam.post("/ui/hub-exit", headers={"X-UI-Nonce": api.ui_nonce})).status == 200
+    assert len(presses) == 3
 
 
 def test_exit_reaches_the_hub(tmp_path, monkeypatch):

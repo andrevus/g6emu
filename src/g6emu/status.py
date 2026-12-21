@@ -51,7 +51,7 @@ def register(app: web.Application, snapshot: Callable[[], dict[str, Any]], bus: 
 
     `GET /status` (one-shot JSON) and `GET /events` (SSE) are always added, both CORS-open so the
     single page can read them cross-origin. The dashboard itself lives on one server only (the camera's
-    on :8099); `ring_nonce` is baked into that copy so its Ring/Factory-reset buttons can call the UI.
+    on :8099); `ring_nonce` is baked into that copy so its buttons can call the UI.
     """
 
     async def status(_request: web.Request) -> web.Response:
@@ -286,6 +286,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="actions">
         <button class="switch" data-power="hub" data-on="1" title="Toggle this device online/offline in UniFi without stopping the emulator">
           <span class="sw-ico">⏻</span><span class="sw-track"><span class="sw-knob"></span></span><span class="sw-label">On</span></button>
+        <button class="action" data-exit title="Report an exit-button press to Access. It doesn't open the door">Exit request (test)</button>
         <button class="action text danger" data-reset="hub" title="De-adopt so you can re-add it in UniFi">Factory reset</button>
       </div></div>
     <div class="dbody"></div>
@@ -562,6 +563,7 @@ document.querySelectorAll("[data-power]").forEach(btn => btn.addEventListener("c
 }));
 
 document.querySelector("[data-ring]").addEventListener("click", (e) => trigger(e.currentTarget, "ui/ring"));
+document.querySelector("[data-exit]").addEventListener("click", (e) => trigger(e.currentTarget, "ui/hub-exit"));
 document.querySelectorAll("[data-reset]").forEach(btn => btn.addEventListener("click", () => {
   const device = btn.dataset.reset === "camera" ? "the camera (UVC G6 Entry)" : "the Access hub";
   if (confirm("Remove " + device + " from UniFi adoption? You will re-add it in UniFi afterwards.")) {

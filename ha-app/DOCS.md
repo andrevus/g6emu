@@ -78,7 +78,7 @@ automation:
 
 Does Home Assistant see your door's exit button? Then the hub can report each press to Access, which logs it as a
 request to exit (REX). Send `POST /exit` to port 8099 with the same token as for ringing. The app only reports the
-press; it doesn't open the door. The example is in
+press; it doesn't open the door. **Exit request (test)** on the status page does the same. The example is in
 [docs/home-assistant.md](https://github.com/andrevus/g6emu/blob/main/docs/home-assistant.md).
 
 ## Updating
