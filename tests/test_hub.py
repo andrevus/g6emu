@@ -1,4 +1,5 @@
 import asyncio
+import time
 import uuid
 
 from g6emu import pb, tlv
@@ -115,6 +116,45 @@ def test_rpc_reply_carries_success_code(tmp_path):
     meta, success = pb.parse_rpc_message(acks[0][1])
     assert meta == {"path": "/relay/unlock", "requestId": "Ab3Xy", "code": "0", "error": "none"}
     assert success == b"success"
+
+
+class _Door:
+    label = "test door"
+
+    def __init__(self, opens):
+        self.opens = opens
+
+    async def open(self):
+        return self.opens
+
+
+def _unlock_events(tmp_path, door):
+    """Send the hub a remote unlock and return the AccessEvents it publishes."""
+    link = _link(tmp_path)
+    link.door, link.RELAY_PULSE = door, 0
+    client = _FakeClient()
+    body = pb.encode([(1, "user-1"), (4, ""), (5, "bell"), (6, 1), (7, "8c3066000001"), (8, "both"), (9, "in"),
+                      (10, "viewer-1")])
+    asyncio.run(link._unlock(client, "CTRL", body))
+    return [pb.parse_rpc_message(p) for t, p in client.published
+            if t == "/uctrl/CTRL/device/8cede1aabbcc/access_event"]
+
+
+def test_unlock_reports_an_access_event(tmp_path):
+    # Access writes its activity log from this event; the relay change alone leaves no entry.
+    [(meta, payload)] = _unlock_events(tmp_path, _Door(opens=True))
+    event = pb.decode(payload)
+    assert meta == {}
+    assert event[1] == [b"8cede1aabbcc"] and event[2] == [b"8c3066000001"]
+    assert event[3] == [b"user-1"] and event[4] == [b"user"]
+    assert event[6] == [b""]  # required by the proto: Access can't parse the event without it
+    assert event[7] == [b"REMOTE_THROUGH_UAH"] and event[10] == [0] and event[11] == [1]
+    assert abs(event[15][0] - time.time()) < 60
+    assert event[17] == [b"bell"] and event[22] == [b"viewer-1"]
+
+
+def test_failed_door_reports_no_access_event(tmp_path):
+    assert _unlock_events(tmp_path, _Door(opens=False)) == []
 
 
 def test_applied_revision_rides_in_later_stats(tmp_path):

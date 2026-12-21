@@ -146,6 +146,9 @@ an entry device rings Protect natively.
 - With the camera paired that way (plugged into an ordinary PoE switch, not the hub), a ring reaches the Protect
   mobile app and the door can be unlocked from it (under the lock overview). Nothing about the unlock crosses the
   camera's control link: Access drives the hub directly.
+- After a remote unlock the real hub also publishes an `AccessEvent` (uah.proto) to `/uctrl/<console>/device/<id>/access_event`:
+  the `UserId` from `/relay/unlock`, `authentication_type: REMOTE_THROUGH_UAH`, `success: true`. Access writes the
+  "Access Granted (Remote)" activity entry from it; the relay change on `action/change` alone logs nothing.
 - Camera-to-Protect events seen: `EventStreamChanged`, `EventFeatureFlagsUpdated`, `EventTeleportState`,
   `EventPoorNetwork`, `EventIspSceneStatus`, `EventIspSettingsChanged`, `EventAccessSettingsChanged`,
   `EventSDCardUnmounted`, `EventTransferRequestStatus`, `EventAccess`, `MCUEventMessage`.

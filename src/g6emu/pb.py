@@ -72,6 +72,11 @@ def decode(data: bytes) -> dict[int, list[int | bytes]]:
     return dict(fields)
 
 
+def _string(fields: dict[int, list[int | bytes]], number: int) -> str | None:
+    values = fields.get(number)
+    return bytes(values[0]).decode() if values else None  # type: ignore[arg-type]
+
+
 # base.proto: Message { repeated MetaData meta = 1; bytes payloads = 2; }  MetaData { key = 1; value = 2; }
 def rpc_message(meta: dict[str, str], payload: bytes = b"") -> bytes:
     fields: list[tuple[int, int | str | bytes]] = [(1, encode([(1, k), (2, v)])) for k, v in meta.items()]
@@ -113,6 +118,35 @@ def power_event_info(action: str, *, status: bool | None = None, value: int | No
     return encode(fields)
 
 
+# uah.proto: RelayUnlock { string UserId = 1; ...; string source = 5; ...; string access_device_id = 7; ...;
+#            string viewer_id = 10; ... }
+@dataclass
+class RelayUnlock:
+    user_id: str
+    source: str
+    access_device_id: str
+    viewer_id: str
+
+
+def relay_unlock(data: bytes) -> RelayUnlock:
+    """Decode who asked for an unlock and from where; absent fields are empty."""
+    fields = decode(data)
+    return RelayUnlock(*(_string(fields, number) or "" for number in (1, 5, 7, 10)))
+
+
+# uah.proto: AccessEvent { device_id = 1; access_device_id = 2; user_id = 3; user_type = 4; ...;
+#            required location_id = 6; authentication_type = 7; ...; int32 reason_code = 10;
+#            required success = 11; ...; int64 timestamp = 15; ...; source = 17; ...; viewer_id = 22; ... }
+def remote_unlock_event(device_id: str, unlock: RelayUnlock, timestamp: int) -> bytes:
+    """The AccessEvent a real UA Hub Door Mini reports after a remote unlock; Access logs the entry from it."""
+    return encode([
+        (1, device_id), (2, unlock.access_device_id), (3, unlock.user_id), (4, "user"),
+        (6, ""),  # location_id is a required field, which the real hub leaves empty here
+        (7, "REMOTE_THROUGH_UAH"), (10, 0), (11, True), (15, timestamp),
+        (17, unlock.source), (22, unlock.viewer_id),
+    ])
+
+
 # uah.proto: WiringStatusByBitmap { uint64 data = 1; }
 def wiring_status_bitmap(data: int) -> bytes:
     return encode([(1, data)])
@@ -129,13 +163,8 @@ class UAHUpdateV2:
 def update_v2(data: bytes) -> UAHUpdateV2:
     """Decode the fields the hub needs from a /config/update push: target revision and the DB download."""
     fields = decode(data)
-
-    def _str(number: int) -> str | None:
-        values = fields.get(number)
-        return bytes(values[0]).decode() if values else None  # type: ignore[arg-type]
-
     revision = fields.get(1)
-    return UAHUpdateV2(int(revision[0]) if revision else None, _str(6), _str(7))  # type: ignore[arg-type]
+    return UAHUpdateV2(int(revision[0]) if revision else None, _string(fields, 6), _string(fields, 7))  # type: ignore[arg-type]
 
 
 def update_v2_revision(data: bytes) -> int | None:

@@ -185,8 +185,8 @@ class MqttLink:
     envelope, so the inner proto always rides in field 2 (payloads). A bare inner proto starts at field 1,
     which Access misreads as a MetaData sub-message and rejects ("cannot parse invalid wire-format data").
     So .../stat carries a wrapped DeviceStat, .../action/change an IoActionChanges, .../wiring_bitmap a
-    WiringStatusByBitmap (meta empty; the topic routes these), and RPCs carry "path"/"requestId" meta on
-    .../rpc/<id>/request, answered on the same topic ending in /response.
+    WiringStatusByBitmap, .../access_event an AccessEvent (meta empty; the topic routes these), and RPCs carry
+    "path"/"requestId" meta on .../rpc/<id>/request, answered on the same topic ending in /response.
     """
 
     STAT_INTERVAL = 10.0
@@ -481,7 +481,7 @@ class MqttLink:
                 return
             await client.publish(response_topic, self._ack(meta))
             if path == "/relay/unlock":
-                asyncio.create_task(self._unlock(client, topic.split("/")[2]))
+                asyncio.create_task(self._unlock(client, topic.split("/")[2], body))
         except Exception:  # log and keep serving
             LOG.exception("Handling RPC %s failed", path)
             trace.record("hub_rpc_error", topic=topic, path=path)
@@ -547,17 +547,21 @@ class MqttLink:
         LOG.info("Fetched provisioning DB from %s (bearer %s): %d bytes", urlsplit(db_url).path, _mask(token), len(data))
         return data
 
-    async def _unlock(self, client: aiomqtt.Client, controller: str) -> None:
+    async def _unlock(self, client: aiomqtt.Client, controller: str, body: bytes) -> None:
         topic = self.topic(controller, "action/change")
         relay = {"input_d1_button": "off", "input_d1_dps": "off"}
         self._record_event("unlock", self.door.label if self.door is not None else "no door configured")
+        opened = True
         if self.door is not None:
-            await self.door.open()
+            opened = await self.door.open()
         else:
             LOG.warning("Unlock requested but no door backend is configured")
         await client.publish(topic, pb.rpc_message({}, pb.io_action_changes({**relay, "output_d1_lock_relay": "on"})))
         self.relay = True
         self._record_event("relay", "on")
+        if opened:  # Access writes its activity-log entry from this, not from the relay change
+            event = pb.remote_unlock_event(self.device_id, pb.relay_unlock(body), int(time.time()))
+            await client.publish(self.topic(controller, "access_event"), pb.rpc_message({}, event))
         await asyncio.sleep(self.RELAY_PULSE)
         await client.publish(topic, pb.rpc_message({}, pb.io_action_changes({**relay, "output_d1_lock_relay": "off"})))
         self.relay = False

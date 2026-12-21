@@ -1,5 +1,5 @@
 name: G6 Entry emulator
-version: "0.2.2"
+version: "0.2.3"
 slug: g6emu
 description: Emulated UniFi G6 Entry doorbell and UA Hub Door Mini, relaying an RTSP intercom to Protect and Access
 url: https://github.com/andrevus/g6emu
