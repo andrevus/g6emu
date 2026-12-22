@@ -194,3 +194,25 @@ def test_firmware_update_is_reported_after_reboot(tmp_path):
 
     reply, close = client.dispatch("UpdateFirmwareRequest", {"uri": "https://192.0.2.1/elsewhere.bin"})
     assert not close and reply["status"] == "error" and device.semver() == "5.6.31"
+
+
+async def _migrate_to_new_console(tmp_path):
+    """A console restored from a backup re-manages an adopted camera with the credentials it set."""
+    device = make_device(tmp_path)
+    ident = device.identity
+    ident.adopted, ident.hosts = True, ["192.0.2.1:7442"]
+    ident.set_password("ui", "s3cret")
+    (tmp_path / "controller.sha256").write_text("00" * 32 + "\n")
+    mgmt = {"token": "t1", "hosts": ["192.0.2.2:7442"]}
+    async with TestClient(TestServer(MgmtApi(device).app())) as client:
+        stale = {"username": "ui", "password": "ui", "mgmt": mgmt}
+        assert (await client.post("/api/1.2/manage", json=stale)).status == 401
+        assert (tmp_path / "controller.sha256").is_file()
+        body = {"username": "ui", "password": "s3cret", "mgmt": mgmt}
+        assert (await client.post("/api/1.2/manage", json=body)).status == 200
+    assert ident.hosts == ["192.0.2.2:7442"] and ident.token == "t1"
+    assert not (tmp_path / "controller.sha256").exists()
+
+
+def test_migration_re_adopts_with_the_adopted_credentials(tmp_path):
+    asyncio.run(_migrate_to_new_console(tmp_path))

@@ -233,3 +233,24 @@ def test_builtin_profile_is_a_hub_without_a_real_units_identity():
     assert profile.platform == "UA Hub Door Mini" and profile.firmware.startswith("DOOR_MINI.")
     fields = dict(profile.fields_template)
     assert fields[GUID_RAW] == bytes(16) and fields[IP_ONLY] == bytes([192, 0, 2, 1])
+
+
+def test_broker_move_relinks_with_the_new_address(tmp_path):
+    # Shape of Access's PUT /api/v2/broker after moving to another console, as captured.
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def flow():
+        link = _link(tmp_path)
+        link.enabled = False
+        api = HubApi(tmp_path, link.identity, link)
+        (tmp_path / "adopt.json").write_text(json.dumps(
+            {"controller_id": "c1", "broker_address": "tls://192.0.2.1:12812", "extras": {"door_name": "D"}}))
+        move = {"controller_id": "c1", "broker_address": "tls://192.0.2.2:12812", "broker_cert": "C",
+                "broker_priv_key": "K", "broker_cert_ca": "CA"}
+        async with TestClient(TestServer(api.app())) as client:
+            resp = await client.put("/api/v2/broker", json=move)
+            assert (await resp.json())["code"] == 0
+        stored = api.load_adoption()
+        assert stored["broker_address"] == "tls://192.0.2.2:12812" and stored["extras"] == {"door_name": "D"}
+        assert link._adopt == stored
+    asyncio.run(flow())

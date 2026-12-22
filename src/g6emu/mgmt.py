@@ -103,9 +103,12 @@ class MgmtApi:
         token, hosts = mgmt.get("token"), mgmt.get("hosts")
         if not isinstance(token, str) or not token or not isinstance(hosts, list) or not hosts:
             return web.json_response({"error": "Missing token or hosts"}, status=400)
-        if self.device.identity.adopted:
-            return web.json_response({"error": "Already adopted"}, status=409)
         ident = self.device.identity
+        if ident.adopted:
+            # A console migration: the new console (restored from a backup) logs in with the credentials the
+            # old one set, so it takes the camera over. Its certificate differs, so drop the old pin.
+            LOG.info("Re-adoption by %s with the adopted credentials", request.remote)
+            self.device.forget_controller_pin()
         ident.token, ident.hosts = token, [str(h) for h in hosts]
         # Protect hands over the credentials it will use from now on; adopting replaces the factory ones.
         user, password = mgmt.get("username"), mgmt.get("password")

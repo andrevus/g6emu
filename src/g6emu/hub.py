@@ -255,12 +255,16 @@ class MqttLink:
             "events": list(self.events),
         }
 
-    def factory_reset(self) -> None:
-        """De-adopt: stop the MQTT link, drop the console-issued files, advertise as a fresh device again."""
+    def _stop(self) -> None:
         if self.task is not None:
             self.task.cancel()
             self.task = None
-        self.client, self.connected, self.controller = None, False, ""
+        self.client, self.connected = None, False
+
+    def factory_reset(self) -> None:
+        """De-adopt: stop the MQTT link, drop the console-issued files, advertise as a fresh device again."""
+        self._stop()
+        self.controller = ""
         self._adopt = {}  # otherwise re-enabling the link reconnects with the forgotten adoption
         self.relay = False
         self.revision, self.access_token, self.last_rpc = 0, None, None
@@ -278,6 +282,11 @@ class MqttLink:
         if self.enabled and (self.task is None or self.task.done()):
             self.task = asyncio.create_task(self._run_forever(adopt))
 
+    def relink(self, adopt: dict) -> None:
+        """Reconnect with a new broker address and certificates, keeping the adoption."""
+        self._stop()
+        self.start(adopt)
+
     def set_enabled(self, on: bool) -> None:
         """Take the MQTT link up or down from the dashboard; the process keeps running either way."""
         if on == self.enabled:
@@ -287,10 +296,7 @@ class MqttLink:
             if self._adopt:
                 self.start(self._adopt)
         else:
-            if self.task is not None:
-                self.task.cancel()
-                self.task = None
-            self.client, self.connected = None, False
+            self._stop()
         self.status_bus.notify()
 
     def _load_revision(self) -> int:
@@ -626,6 +632,13 @@ class HubApi:
             LOG.info("Adopted by Access controller %s; door %s", parsed.get("controller_id"),
                      (parsed.get("extras") or {}).get("door_name"))
             self.mqtt.start(parsed)
+        elif (request.path == "/api/v2/broker" and isinstance(parsed, dict) and "broker_address" in parsed
+              and (adopt := self.load_adoption())):
+            # Access moved to another console: same adoption, new broker address and certificates.
+            adopt.update(parsed)
+            _write_private(self.state_dir / "adopt.json", json.dumps(adopt, indent=2))
+            LOG.info("Access broker moved to %s", parsed["broker_address"])
+            self.mqtt.relink(adopt)
         return self._respond(request.path)
 
     def _respond(self, path: str) -> web.Response:

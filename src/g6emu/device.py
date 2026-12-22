@@ -120,8 +120,12 @@ class Device:
         """Forget the controller like Protect's factoryReset RPC, so the unit advertises as unadopted."""
         self.identity.reset()
         self.identity.save()
-        (self.state_dir / "controller.sha256").unlink(missing_ok=True)
+        self.forget_controller_pin()
         self.status_bus.notify()
+
+    def forget_controller_pin(self) -> None:
+        """Drop the pinned console certificate, so the next control link trusts the new one on first use."""
+        (self.state_dir / "controller.sha256").unlink(missing_ok=True)
 
     def reader_nacl_pk(self) -> str:
         """Base64 Curve25519 public key the camera returns in DoorAccessKeyExchange.
