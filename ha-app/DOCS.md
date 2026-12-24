@@ -49,6 +49,9 @@ Unofficial; not affiliated with Ubiquiti. Source and protocol notes: https://git
 The URL options are stored as passwords, so the credentials in them are not shown. With `detect` on,
 the first start downloads the detection model.
 
+On a host with an Intel GPU, detection runs on it through OpenVINO, otherwise on the CPU. The status
+page shows which one under **Inference**.
+
 ## Automations
 
 ### Ringing

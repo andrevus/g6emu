@@ -41,6 +41,7 @@ class SmartDetect:
                  stream_ms: Callable[[int], int | None] = lambda _wall: None,
                  notify: Callable[[], None] = lambda: None, detector: Any = None) -> None:
         from keystone.aiport_detector import MotionGate, SmartDetectTracker, SnapshotRingBuffer, YoloxDetector
+        from keystone.config import AccelerationConfig
 
         self.settings = settings  # Protect's ChangeSmartDetectSettings section for this camera, live
         self.send = send
@@ -48,7 +49,13 @@ class SmartDetect:
         self.stream_ms = stream_ms  # the video's own clock, so Protect places boxes on the recording
         self.notify = notify  # wakes the status page on enter / leave
         self.started_ms = clock()
-        self.detector = detector or YoloxDetector(model_dir=model_dir, variant=model, confidence_threshold=threshold)
+        if detector is None:
+            # OpenVINO on an Intel GPU when the image and host have one, else CPU; the cache spares a GPU
+            # recompile on every start.
+            accel = AccelerationConfig(openvino_cache_dir=str(model_dir / "ov_cache"))
+            detector = YoloxDetector(model_dir=model_dir, variant=model, confidence_threshold=threshold,
+                                     acceleration=accel)
+        self.detector = detector
         self.gate = MotionGate()
         self.snapshots = SnapshotRingBuffer()
         self.tracker = SmartDetectTracker(device_id=device_id, snapshots=self.snapshots,
@@ -136,6 +143,7 @@ class SmartDetect:
             "inferences": self.inferences,
             "frame_age_ms": self.clock() - self.last_frame_ms if self.last_frame_ms else None,
             "inference_ms": round(self.inference_ms, 1),
+            "provider": getattr(self.detector, "active_provider", ""),  # e.g. OpenVINOExecutionProvider(GPU)
             "in_event": self.event_start_ms is not None,
             "visible": self.visible,
             "events": self.history,

@@ -1,5 +1,5 @@
 name: G6 Entry emulator
-version: "0.2.7"
+version: "0.2.8"
 slug: g6emu
 description: Emulated UniFi G6 Entry doorbell and UA Hub Door Mini, relaying an RTSP intercom to Protect and Access
 url: https://github.com/andrevus/g6emu
@@ -10,6 +10,7 @@ startup: application
 boot: auto
 init: false
 host_network: true
+video: true  # /dev/dri, so detection runs on an Intel GPU through OpenVINO
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:doorbell-video

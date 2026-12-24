@@ -410,7 +410,7 @@ function detectionSection(det) {
   tiles.append(
     tile("Now", det.in_event ? (det.visible.join(", ") || "ending") : "clear", "",
          det.in_event ? "event in progress" : "nothing in view"),
-    tile("Inference", String(det.inference_ms), "ms", det.fps + " fps target"),
+    tile("Inference", String(det.inference_ms), "ms", det.fps + " fps target" + (det.provider ? " · " + det.provider : "")),
     tile("Frames", String(det.frames), "", stale ? "no frames from the feed" : det.inferences + " with motion"),
   );
   frame.append(tiles);
