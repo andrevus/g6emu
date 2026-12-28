@@ -39,6 +39,9 @@ PLATE_MIN_FPS = 5.0
 # Tries per vehicle: about the 30 s the AI Port's 20 tries, 1.5 s apart, cover. A car often waits at the
 # gate for seconds before it turns and shows its plate.
 PLATE_MAX_ATTEMPTS = int(30 * PLATE_MIN_FPS)
+# Keystone's larger plate detector. Though trained on US plates, it found a Polish plate at the gate half
+# a second sooner and read it on 6 frames instead of 4; on the GPU the extra time does not matter.
+PLATE_DETECTOR = "yolox_s"
 # Fields a real G6 Entry puts on every descriptor that Keystone's AI Port payloads leave out.
 G6_DESCRIPTOR_DEFAULTS = {"boxColor": "red", "secondLensZones": [], "tag": ""}
 
@@ -69,8 +72,8 @@ class SmartDetect:
             detector = YoloxDetector(model_dir=model_dir, variant=model, confidence_threshold=threshold,
                                      acceleration=accel)
         if plates and plate_reader is None:  # downloads its two small models on first use
-            plate_reader = LicensePlateRecognizer(LprConfig(enabled=True, model_dir=str(model_dir / "lpr")),
-                                                  acceleration=accel)
+            plate_reader = LicensePlateRecognizer(
+                LprConfig(enabled=True, detector=PLATE_DETECTOR, model_dir=str(model_dir / "lpr")), acceleration=accel)
         self.detector = detector
         self.plate_reader = plate_reader if plates else None
         self.plate_votes: dict[int, Any] = {}  # vehicle tracker id -> keystone.lpr.PlateVoteTracker

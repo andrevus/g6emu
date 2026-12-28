@@ -57,7 +57,7 @@ channel is scaled and encoded there, and detection frames are decoded there.
 With `plates` on, Protect gets the plate on the vehicle's detection, like from a camera with license
 plate recognition. Turn on **License plate** in the camera's smart detections in Protect. Plates are
 read from the main stream at 1080p, and detection runs at 5 frames a second at least: a plate is often
-legible for only a second. The first start downloads the plate models (about 25 MB).
+legible for only a second. The first start downloads the plate models (about 40 MB).
 
 ## Automations
 
