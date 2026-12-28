@@ -143,3 +143,29 @@ def test_no_plate_reading_unless_protect_asks_for_plates():
 def test_frame_reader_for_plates_reads_1080p():
     cmd = FrameReader(None, 5.0, vaapi=True, full=True).cmd()
     assert f"scale_vaapi=w={FULL_W}:h={FULL_H}" in cmd[cmd.index("-vf") + 1]
+
+
+def test_run_loads_the_plate_models_at_start():
+    from g6emu import detect
+
+    class Reader:
+        async def frames(self):
+            await asyncio.sleep(3600)
+            yield
+
+    class Plates(FakePlates):
+        prepared = False
+
+        async def prepare(self):
+            Plates.prepared = True
+
+    smart = SmartDetect("8CEDE1000001", lambda: PLATE_SETTINGS, lambda *_: None, model_dir=None,
+                        detector=FakeYolox(), plates=True, plate_reader=Plates())
+
+    async def scenario():
+        task = asyncio.create_task(detect.run(Reader(), smart))
+        await asyncio.sleep(0.05)
+        task.cancel()
+
+    asyncio.run(scenario())
+    assert Plates.prepared

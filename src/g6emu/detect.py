@@ -271,9 +271,14 @@ async def run(reader: FrameReader, smart: SmartDetect, on_frame: Callable[[bytes
             latest.put_nowait(frame)
 
     feeder = asyncio.create_task(pump())
+    # Load the plate models now, not on the first car: a download and GPU compile outlast the second
+    # its plate is legible.
+    warmup = asyncio.create_task(smart.plate_reader.prepare()) if smart.plate_reader is not None else None
     try:
         while True:
             frame = await latest.get()
             await smart.process(frame.jpeg, frame.full)
     finally:
         feeder.cancel()
+        if warmup is not None:
+            warmup.cancel()
