@@ -159,21 +159,25 @@ class Device:
     def _start_detection(self, client: AvClient) -> asyncio.Task[None] | None:
         """Run Keystone's detection pipeline on the (sub) RTSP feed and report like the real camera."""
         source = self.streams.source
-        url = source and (source.sub or source.main)
+        plates = bool(self.detect and self.detect.get("plates"))
+        # Plates need the main stream's full resolution; detection alone does with the sub stream.
+        url = source and (source.main if plates else (source.sub or source.main))
         if not self.detect or not url or url in SYNTHETIC:
             return None
         from . import detect  # Keystone + its numpy / onnxruntime / pillow: only with the `detect` extra
 
+        fps = max(self.detect["fps"], detect.PLATE_MIN_FPS) if plates else self.detect["fps"]
         self.smart = detect.SmartDetect(
             self.identity.mac, lambda: self.settings["ChangeSmartDetectSettings"], client.send,
             model_dir=self.state_dir / "models", model=self.detect["model"], threshold=self.detect["threshold"],
-            clock=client.now_ms, stream_ms=self.streams.stream_ms, notify=self.status_bus.notify)
-        self.smart.info["fps"] = self.detect["fps"]
-        LOG.info("Smart detection: Keystone %s at %.1f fps", self.detect["model"], self.detect["fps"])
+            clock=client.now_ms, stream_ms=self.streams.stream_ms, notify=self.status_bus.notify, plates=plates)
+        self.smart.info["fps"] = fps
+        LOG.info("Smart detection: Keystone %s at %.1f fps%s", self.detect["model"], fps,
+                 ", reading plates" if plates else "")
         def keep_latest(jpeg: bytes) -> None:
             self.streams.latest = (jpeg, time.monotonic())
 
-        reader = detect.FrameReader(self.streams.source.feeds.get(url), self.detect["fps"])
+        reader = detect.FrameReader(source.feeds.get(url), fps, vaapi=source.vaapi, full=plates)
         return asyncio.create_task(detect.run(reader, self.smart, on_frame=keep_latest))
 
     def features(self) -> dict[str, Any]:

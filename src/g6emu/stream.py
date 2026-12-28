@@ -23,10 +23,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
+import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator, Callable
@@ -68,6 +71,38 @@ DEFAULT_HEVC_ENCODER = "hevc_videotoolbox" if sys.platform == "darwin" else "lib
 
 def _ffmpeg() -> str:
     return shutil.which("ffmpeg") or "ffmpeg"
+
+
+VAAPI_DEVICE = "/dev/dri/renderD128"
+# Decode on the GPU through VA-API. A stream the GPU can't decode falls back to software frames, which
+# vaapi_scale() uploads, so the same filter chain works either way. Cameras often send H.264 Baseline,
+# which ffmpeg won't hand to the GPU unless told to (it decodes Dahua's bit for bit like the CPU does).
+VAAPI_INPUT = ["-init_hw_device", f"vaapi=va:{VAAPI_DEVICE}", "-filter_hw_device", "va",
+               "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi",
+               "-hwaccel_flags", "+allow_profile_mismatch"]
+H264_VAAPI = ["-c:v", "h264_vaapi", "-bf", "0"]
+
+
+def vaapi_scale(width: int, height: int) -> str:
+    """A filter that scales on the GPU, whether the decoder handed over GPU or software frames."""
+    return f"format=nv12|vaapi,hwupload,scale_vaapi=w={width}:h={height}:format=nv12"
+
+
+@functools.cache
+def vaapi_available() -> bool:
+    """Whether this host can scale and encode H.264 on the GPU: an Intel (or AMD) GPU, its VA-API
+    driver and an ffmpeg built with VA-API. Checked once by encoding one frame."""
+    if not os.path.exists(VAAPI_DEVICE):
+        return False
+    cmd = [_ffmpeg(), "-nostdin", "-loglevel", "error", *VAAPI_INPUT[:4], "-f", "lavfi",
+           "-i", "color=c=black:size=320x240", "-frames:v", "1", "-vf", vaapi_scale(160, 120),
+           *H264_VAAPI, "-f", "null", "-"]
+    try:
+        ok = subprocess.run(cmd, check=False, capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    LOG.info("Video on the GPU (VA-API): %s", "yes" if ok else f"no, {VAAPI_DEVICE} is there but unusable")
+    return ok
 
 
 def _amf_key(name: str) -> bytes:
@@ -250,6 +285,7 @@ class Source:
     # opening an extra RTSP connection per thumbnail, which the camera's connection limit can refuse
     letterbox: bool = False  # fit an RTSP feed into the channel's aspect with black bars (e.g. a 16:9
     # camera into the G6 Entry's 3:4 portrait frame); forces a re-encode on the affected channels
+    vaapi: bool = False  # scale and encode the low channel, and decode detection frames, on the GPU
     feeds: Feeds = field(default_factory=lambda: Feeds(), compare=False, repr=False)  # one connection per URL
 
     def url_for(self, channel: Channel) -> str:
@@ -265,7 +301,7 @@ class Source:
     def input_args(self, channel: Channel) -> list[str]:
         url = self.url_for(channel)
         if url not in SYNTHETIC:
-            return FEED_INPUT
+            return [*VAAPI_INPUT, *FEED_INPUT] if self._low_on_gpu(channel) else FEED_INPUT
         video, audio = _synthetic_lavfi(url, channel.width, channel.height, channel.fps, channel.package)
         return ["-re", "-f", "lavfi", "-i", video, "-f", "lavfi", "-i", audio]
 
@@ -283,11 +319,21 @@ class Source:
         return ["-vf", (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
                         f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")]
 
+    def _is_low(self, channel: Channel) -> bool:
+        return channel.ordinal == LOW_ORDINAL and not channel.package and self.url_for(channel) not in SYNTHETIC
+
+    def _low_on_gpu(self, channel: Channel) -> bool:
+        """The low channel is the one we always re-encode; the GPU takes it unless it must be padded."""
+        return self.vaapi and self._is_low(channel) and channel.codec == "h264" and not self.letterbox_vf(channel)
+
     def video_args(self, channel: Channel) -> list[str]:
         gop = ["-g", str(2 * channel.fps)]
+        if self._low_on_gpu(channel):
+            return ["-vf", vaapi_scale(channel.width, channel.height), *H264_VAAPI, *LOW_BITRATE, *gop,
+                    "-tag:v", str(AVC_CODEC_ID)]
         vf = self.letterbox_vf(channel)  # padding can only be applied while re-encoding, never on a copy
         synthetic = self.url_for(channel) in SYNTHETIC
-        low = channel.ordinal == LOW_ORDINAL and not channel.package and not synthetic
+        low = self._is_low(channel)
         if low and not vf:
             vf = ["-vf", f"scale={channel.width}:{channel.height}"]
         rate = LOW_BITRATE if low else []

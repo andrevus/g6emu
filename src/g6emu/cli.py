@@ -15,7 +15,7 @@ from . import discovery, probe, tlv, trace
 from .device import Device
 from .identity import load_or_create
 from .profiles import BUILTIN, Profile, from_capture
-from .stream import DEFAULT_HEVC_ENCODER, HEVC_ENCODERS, Source
+from .stream import DEFAULT_HEVC_ENCODER, HEVC_ENCODERS, Source, vaapi_available
 
 LOG = logging.getLogger("g6emu")
 
@@ -80,12 +80,12 @@ async def run(args: argparse.Namespace) -> None:
     state_dir = Path(args.state_dir)
     trace.open_trace(state_dir / "trace.jsonl")
     source = (Source(args.source, args.source_sub, args.package_source, args.transcode, args.hevc_encoder,
-                     snapshot_url=args.snapshot_url, letterbox=args.letterbox)
+                     snapshot_url=args.snapshot_url, letterbox=args.letterbox, vaapi=vaapi_available())
               if args.source else None)
     if source is None:
         LOG.warning("No --source: Protect will get no video (use --source test for a test pattern)")
-    detect = ({"model": args.detect, "fps": args.detect_fps, "threshold": args.detect_threshold}
-              if args.detect != "off" else None)
+    detect = ({"model": args.detect, "fps": args.detect_fps, "threshold": args.detect_threshold,
+               "plates": args.plates} if args.detect != "off" else None)
     device = Device(profile, identity, ip=ip, hostname=responder.hostname, controller=args.controller,
                     state_dir=state_dir, source=source, detect=detect)
     announce = None
@@ -200,6 +200,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--detect-fps", type=float, default=float(os.environ.get("G6EMU_DETECT_FPS", "2")),
                    help="frames analyzed per second (default 2)")
     r.add_argument("--detect-threshold", type=float, default=0.45, help="minimum YOLOX score (Keystone's default)")
+    r.add_argument("--plates", action="store_true", default=os.environ.get("G6EMU_PLATES") == "1",
+                   help="also read license plates on moving vehicles, from the main stream at 1080p and at "
+                   "least 5 fps; needs --detect (G6EMU_PLATES=1)")
     r.add_argument("--dry-run", action="store_true", help="print the packet that would be sent and exit")
 
     h = sub.add_parser("hub", help="emulate a UniFi Access UA Hub Door Mini (discovery + recording API)")

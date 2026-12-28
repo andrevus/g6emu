@@ -351,3 +351,31 @@ def test_stop_ffmpeg_returns_even_when_the_process_floods_stdout_and_ignores_sig
         assert proc.returncode is not None
 
     asyncio.run(scenario())
+
+
+def test_low_channel_scales_and_encodes_on_the_gpu_when_the_host_has_va_api():
+    source = Source("rtsp://192.0.2.10/main", sub="rtsp://192.0.2.10/sub", vaapi=True)
+    low = Channel.from_config("video3", {"streamOrdinal": 2, "width": 640, "height": 360, "fps": 30})
+    medium = Channel.from_config("video2", {"streamOrdinal": 1, "width": 1280, "height": 720, "fps": 30})
+    cmd = source.ffmpeg_cmd(low)
+    assert "-hwaccel" in cmd and "h264_vaapi" in cmd and "300k" in cmd
+    assert any("scale_vaapi=w=640:h=360" in arg for arg in cmd)
+    assert "-hwaccel" not in source.ffmpeg_cmd(medium) and "copy" in source.video_args(medium)  # copies stay copies
+
+
+def test_a_padded_low_channel_stays_on_the_cpu():
+    source = Source("rtsp://192.0.2.10/main", vaapi=True, letterbox=True)
+    low = Channel.from_config("video3", {"streamOrdinal": 2, "width": 480, "height": 640, "fps": 30})
+    cmd = source.ffmpeg_cmd(low)
+    assert "-hwaccel" not in cmd and "libx264" in cmd
+
+
+def test_no_render_node_means_no_va_api(monkeypatch):
+    from g6emu import stream
+
+    stream.vaapi_available.cache_clear()
+    monkeypatch.setattr(stream.os.path, "exists", lambda _path: False)
+    try:
+        assert stream.vaapi_available() is False
+    finally:
+        stream.vaapi_available.cache_clear()

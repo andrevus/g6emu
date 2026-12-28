@@ -45,12 +45,19 @@ Unofficial; not affiliated with Ubiquiti. Source and protocol notes: https://git
 | `unlock_event` | Event fired on an Access unlock (default `g6emu_unlock`) |
 | `detect` | `off`, `yolox_tiny`, `yolox_s`, `yolox_m` or `yolox_l` (smart detections) |
 | `detect_fps` | Frames analysed per second (default 2) |
+| `plates` | Also read license plates on moving vehicles (default off; needs `detect`) |
 
 The URL options are stored as passwords, so the credentials in them are not shown. With `detect` on,
 the first start downloads the detection model.
 
 On a host with an Intel GPU, detection runs on it through OpenVINO, otherwise on the CPU. The status
-page shows which one under **Inference**.
+page shows which one under **Inference**. Video work moves to the GPU too (VA-API): the low-quality
+channel is scaled and encoded there, and detection frames are decoded there.
+
+With `plates` on, Protect gets the plate on the vehicle's detection, like from a camera with license
+plate recognition. Turn on **License plate** in the camera's smart detections in Protect. Plates are
+read from the main stream at 1080p, and detection runs at 5 frames a second at least: a plate is often
+legible for only a second. The first start downloads the plate models (about 25 MB).
 
 ## Automations
 

@@ -411,7 +411,8 @@ function detectionSection(det) {
     tile("Now", det.in_event ? (det.visible.join(", ") || "ending") : "clear", "",
          det.in_event ? "event in progress" : "nothing in view"),
     tile("Inference", String(det.inference_ms), "ms", det.fps + " fps target" + (det.provider ? " · " + det.provider : "")),
-    tile("Frames", String(det.frames), "", stale ? "no frames from the feed" : det.inferences + " with motion"),
+    tile("Frames", String(det.frames), "", stale ? "no frames from the feed" : det.inferences + " with motion"
+         + (det.plates == null ? "" : " · " + det.plates + " plates read")),
   );
   frame.append(tiles);
   if (!det.events.length) { frame.append(el("div", "ev-empty", "no detections yet")); return frame; }

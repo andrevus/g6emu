@@ -6,9 +6,10 @@ import pytest
 pytest.importorskip("keystone.aiport_detector")
 
 from keystone.aiport_detector import Detection, box_norm_to_1000
+from keystone.lpr import PlateDetection
 from PIL import Image, ImageDraw
 
-from g6emu.detect import FRAME_H, FRAME_W, SmartDetect
+from g6emu.detect import FRAME_H, FRAME_W, FULL_H, FULL_W, FrameReader, SmartDetect
 
 FULL_ZONE = {"1": {"coord": [0, 0, 1000, 0, 1000, 1000, 0, 1000], "objectTypes": ["person", "vehicle", "animal"]}}
 SETTINGS = {"enableSmartDetect": ["person", "vehicle", "animal"], "zones": FULL_ZONE}
@@ -26,33 +27,52 @@ def frame(box=None):
 
 
 class FakeYolox:
-    """Reports a person wherever the scene script says one is."""
+    """Reports an object (a person by default) wherever the scene script says one is."""
 
-    def __init__(self):
+    def __init__(self, kind="person"):
         self.box = None
         self.calls = 0
+        self.kind = kind
 
     async def detect(self, _jpeg):
         self.calls += 1
         if self.box is None:
             return []
-        return [Detection("person", 0.85, box_norm_to_1000(self.box), self.box)]
+        return [Detection(self.kind, 0.85, box_norm_to_1000(self.box), self.box)]
 
 
-def run_scene(boxes, settings=SETTINGS, step_ms=500):
+class FakePlates:
+    """Reads one plate on the first vehicle it is shown."""
+
+    plate_formats = ()
+
+    def __init__(self, text="AB12345"):
+        self.text = text
+        self.calls = 0
+
+    async def detect_plates_in_frame(self, _jpeg, regions, *, timestamp_ms, vehicle_tracker_ids):
+        self.calls += 1
+        box = regions[0]
+        return [PlateDetection(self.text, 0.95, 0.8, box, box_norm_to_1000(box), candidates=[(self.text, 0.95)],
+                               timestamp_ms=timestamp_ms, vehicle_tracker_id=vehicle_tracker_ids[0])]
+
+
+def run_scene(boxes, settings=SETTINGS, step_ms=500, kind="person", plates=None):
     sent, now = [], {"t": 1_800_000_000_000}
-    yolox = FakeYolox()
+    yolox = FakeYolox(kind)
+    full = Image.new("RGB", (FULL_W, FULL_H)) if plates else None
 
     async def send(fn, payload):
         sent.append((fn, payload))
 
     smart = SmartDetect("8CEDE1000001", lambda: settings, send, model_dir=None, detector=yolox,
-                        clock=lambda: now["t"], stream_ms=lambda wall: wall - 1_799_999_000_000)
+                        clock=lambda: now["t"], stream_ms=lambda wall: wall - 1_799_999_000_000,
+                        plates=plates is not None, plate_reader=plates)
 
     async def flow():
         for box in boxes:
             yolox.box = box
-            await smart.process(frame(box))
+            await smart.process(frame(box), full)
             now["t"] += step_ms
 
     asyncio.run(flow())
@@ -85,3 +105,41 @@ def test_still_scene_never_runs_the_model():
 def test_disabled_type_is_not_reported():
     _, _, msgs = run_scene([None] * 4 + walk() + [None] * 20, settings={**SETTINGS, "enableSmartDetect": ["vehicle"]})
     assert msgs == []
+
+
+@pytest.mark.parametrize("vaapi", [False, True])
+def test_frame_reader_scales_to_the_analysis_size(vaapi):
+    cmd = FrameReader(None, 2.0, vaapi=vaapi).cmd()
+    vf = cmd[cmd.index("-vf") + 1]
+    assert vf.startswith("fps=2.0,") and cmd[-4:] == ["rawvideo", "-pix_fmt", "rgb24", "-"]
+    assert (f"scale_vaapi=w={FRAME_W}:h={FRAME_H}" in vf and "hwdownload" in vf) == vaapi
+    assert ("-hwaccel" in cmd) == vaapi
+
+
+PLATE_SETTINGS = {"enableSmartDetect": ["vehicle", "licensePlate"], "zones": FULL_ZONE}
+
+
+def drive(n=12):
+    return [(0.05 + 0.05 * i, 0.4, 0.3 + 0.05 * i, 0.8) for i in range(n)]
+
+
+def test_a_plate_read_on_a_moving_vehicle_names_its_detection():
+    reader = FakePlates()
+    smart, _, msgs = run_scene([None] * 4 + drive() + [None] * 20, settings=PLATE_SETTINGS, kind="vehicle",
+                               plates=reader)
+    leave = msgs[-1]
+    assert leave["edgeType"] == "leave" and reader.calls >= 1 and smart.status()["plates"] == 1
+    assert leave["descriptors"][0]["name"] == "AB12345"
+    assert leave["smartDetectSnapshots"][0]["smartDetectSnapshotName"] == "AB12345"  # Protect's licensePlate
+
+
+def test_no_plate_reading_unless_protect_asks_for_plates():
+    reader = FakePlates()
+    smart, _, msgs = run_scene([None] * 4 + drive() + [None] * 20, settings={**PLATE_SETTINGS,
+                               "enableSmartDetect": ["vehicle"]}, kind="vehicle", plates=reader)
+    assert msgs and reader.calls == 0 and smart.status()["plates"] == 0
+
+
+def test_frame_reader_for_plates_reads_1080p():
+    cmd = FrameReader(None, 5.0, vaapi=True, full=True).cmd()
+    assert f"scale_vaapi=w={FULL_W}:h={FULL_H}" in cmd[cmd.index("-vf") + 1]

@@ -1,5 +1,5 @@
 name: G6 Entry emulator
-version: "0.2.8"
+version: "0.2.9"
 slug: g6emu
 description: Emulated UniFi G6 Entry doorbell and UA Hub Door Mini, relaying an RTSP intercom to Protect and Access
 url: https://github.com/andrevus/g6emu
@@ -28,6 +28,7 @@ options:
   unlock_event: g6emu_unlock
   detect: yolox_s
   detect_fps: 2
+  plates: false
 schema:
   ip: str
   controller: str
@@ -38,3 +39,4 @@ schema:
   unlock_event: str?
   detect: list(off|yolox_tiny|yolox_s|yolox_m|yolox_l)?
   detect_fps: float(0.5,10)?
+  plates: bool?

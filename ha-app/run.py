@@ -13,6 +13,8 @@ for key, var in (("source", "G6EMU_SOURCE"), ("source_sub", "G6EMU_SOURCE_SUB"),
                  ("detect", "G6EMU_DETECT"), ("detect_fps", "G6EMU_DETECT_FPS")):
     if opts.get(key):
         env[var] = str(opts[key])
+if opts.get("plates"):
+    env["G6EMU_PLATES"] = "1"
 hub_env = dict(env)
 if opts.get("unlock_event"):
     hub_env["G6EMU_HASS_EVENT"] = opts["unlock_event"]
